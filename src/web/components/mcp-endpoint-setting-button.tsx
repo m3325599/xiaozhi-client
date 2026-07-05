@@ -1,6 +1,7 @@
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 
+import { EndpointMcpBindingDialog } from "@/components/endpoint-mcp-binding-dialog";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -23,12 +24,18 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { type EndpointStatusResponse, apiClient } from "@/services/api";
-import { useConfig, useConfigActions, useMcpEndpoint } from "@/stores/config";
+import {
+  useConfig,
+  useConfigActions,
+  useMcpEndpoint,
+  useMcpServersWithStatus,
+} from "@/stores/config";
 import {
   BadgeInfoIcon,
   CopyIcon,
   Loader2Icon,
   PlusIcon,
+  ServerIcon,
   SettingsIcon,
   TrashIcon,
   WifiIcon,
@@ -84,6 +91,14 @@ export function McpEndpointSettingButton() {
   const [isAdding, setIsAdding] = useState(false);
   const [validationError, setValidationError] = useState("");
 
+  // 接入点 MCP 服务绑定弹窗状态
+  const [bindingDialogOpen, setBindingDialogOpen] = useState(false);
+  const [bindingEndpoint, setBindingEndpoint] = useState<string>("");
+  // 接入点与 MCP 服务绑定关系的本地缓存（用于在列表中显示徽章）
+  const [endpointBindings, setEndpointBindings] = useState<
+    Record<string, string[] | null>
+  >({});
+
   // 接入点状态管理
   const [endpointStates, setEndpointStates] = useState<
     Record<string, EndpointState>
@@ -92,6 +107,9 @@ export function McpEndpointSettingButton() {
   const config = useConfig();
   const mcpEndpoint = useMcpEndpoint();
   const { refreshConfig } = useConfigActions();
+  // MCP 服务列表（带连接状态）
+  const { servers: mcpServers, loading: mcpServersLoading } =
+    useMcpServersWithStatus();
 
   // 获取接入点状态
   const fetchEndpointStatus = useCallback(
@@ -361,6 +379,35 @@ export function McpEndpointSettingButton() {
     setDeleteConfirmOpen(true);
   };
 
+  // 打开接入点 MCP 服务绑定弹窗
+  const openBindingDialog = (endpoint: string) => {
+    setBindingEndpoint(endpoint);
+    setBindingDialogOpen(true);
+  };
+
+  // 绑定关系更新成功后的回调（更新本地缓存）
+  const handleBindingUpdated = useCallback(
+    (endpoint: string, services: string[] | null) => {
+      setEndpointBindings((prev) => ({
+        ...prev,
+        [endpoint]: services,
+      }));
+    },
+    []
+  );
+
+  // 加载所有接入点的绑定关系（用于在列表中显示徽章）
+  const loadEndpointBindings = useCallback(async () => {
+    try {
+      const result = await apiClient.listEndpointMcpBindings();
+      setEndpointBindings(result.bindings ?? {});
+    } catch (error) {
+      console.error("获取接入点 MCP 绑定关系列表失败:", error);
+      // 加载失败不阻塞用户操作，使用空对象作为默认值
+      setEndpointBindings({});
+    }
+  }, []);
+
   const mcpEndpoints = useMemo(() => {
     let list: string[] = [];
     if (Array.isArray(mcpEndpoint)) list = mcpEndpoint;
@@ -370,12 +417,13 @@ export function McpEndpointSettingButton() {
     return list;
   }, [mcpEndpoint]);
 
-  // 当对话框打开时，初始化接入点状态
+  // 当对话框打开时，初始化接入点状态和绑定关系
   useEffect(() => {
     if (open && mcpEndpoints.length > 0) {
       initializeEndpointStates(mcpEndpoints);
+      loadEndpointBindings();
     }
-  }, [open, mcpEndpoints, initializeEndpointStates]);
+  }, [open, mcpEndpoints, initializeEndpointStates, loadEndpointBindings]);
 
   return (
     <Dialog open={open} onOpenChange={setOpen}>
@@ -388,7 +436,7 @@ export function McpEndpointSettingButton() {
         <DialogHeader className="mb-4">
           <DialogTitle>配置小智服务端接入点</DialogTitle>
           <DialogDescription>
-            点击保存后，需要重启服务才会生效。
+            管理小智服务端接入点，可配置每个接入点可用的 MCP 服务。
           </DialogDescription>
         </DialogHeader>
         <div className="flex flex-col gap-2">
@@ -396,6 +444,15 @@ export function McpEndpointSettingButton() {
             const endpointState = endpointStates[item];
             const isConnected = endpointState?.connected || false;
             const isOperating = endpointState?.isOperating || false;
+            // 当前接入点的 MCP 绑定关系
+            const binding = endpointBindings[item];
+            const isUnbound = binding === undefined;
+            const bindingCount = Array.isArray(binding) ? binding.length : 0;
+            const bindingLabel = isUnbound
+              ? "全部 MCP"
+              : bindingCount === 0
+                ? "无 MCP"
+                : `${bindingCount} 个 MCP`;
 
             return (
               <div
@@ -423,6 +480,27 @@ export function McpEndpointSettingButton() {
                     )}
                     {isOperating ? "操作中" : isConnected ? "已连接" : "未连接"}
                   </Badge>
+                  {/* MCP 服务绑定徽章 */}
+                  <Badge
+                    variant="outline"
+                    title={
+                      isUnbound
+                        ? "未配置绑定，使用所有 MCP 服务"
+                        : bindingCount === 0
+                          ? "未勾选任何 MCP 服务"
+                          : `已绑定 ${bindingCount} 个 MCP 服务：${binding?.join(", ")}`
+                    }
+                    className={`flex items-center gap-1 text-xs ${
+                      isUnbound
+                        ? "bg-blue-50 text-blue-700 border-blue-200"
+                        : bindingCount === 0
+                          ? "bg-amber-50 text-amber-700 border-amber-200"
+                          : "bg-purple-50 text-purple-700 border-purple-200"
+                    }`}
+                  >
+                    <ServerIcon className="size-3" />
+                    {bindingLabel}
+                  </Badge>
                 </div>
                 <div className="flex items-center gap-1 sm:gap-2 flex-wrap justify-end">
                   <Button
@@ -433,6 +511,16 @@ export function McpEndpointSettingButton() {
                     className="transition-all duration-200 hover:scale-105"
                   >
                     <CopyIcon className="size-4" />
+                  </Button>
+                  {/* 配置 MCP 服务按钮 */}
+                  <Button
+                    variant="outline"
+                    size="icon"
+                    onClick={() => openBindingDialog(item)}
+                    title="配置此接入点可用的 MCP 服务"
+                    className="transition-all duration-200 hover:scale-105 hover:text-blue-600"
+                  >
+                    <ServerIcon className="size-4" />
                   </Button>
                   {/* 连接/断开按钮 */}
                   {isConnected ? (
@@ -565,6 +653,16 @@ export function McpEndpointSettingButton() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      {/* 接入点 MCP 服务绑定对话框 */}
+      <EndpointMcpBindingDialog
+        open={bindingDialogOpen}
+        endpoint={bindingEndpoint}
+        mcpServers={mcpServers}
+        mcpServersLoading={mcpServersLoading}
+        onOpenChange={setBindingDialogOpen}
+        onBindingUpdated={handleBindingUpdated}
+      />
     </Dialog>
   );
 }

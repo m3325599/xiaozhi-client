@@ -106,6 +106,28 @@ interface EndpointStatusResponse {
 }
 
 /**
+ * 接入点 MCP 服务绑定关系响应接口
+ *
+ * services 含义：
+ * - null 表示该接入点使用所有可用的 MCP 服务（向后兼容）
+ * - 空数组表示该接入点不使用任何 MCP 服务
+ * - 非空数组表示该接入点仅使用列出的 MCP 服务
+ */
+interface EndpointMcpBindingResponse {
+  endpoint: string;
+  services: string[] | null;
+}
+
+/**
+ * 所有接入点的 MCP 服务绑定关系列表响应接口
+ *
+ * bindings 是一个对象，key 为接入点 URL，value 为允许的服务名列表（null 表示使用所有服务）
+ */
+interface EndpointMcpBindingsListResponse {
+  bindings: Record<string, string[] | null>;
+}
+
+/**
  * 完整状态接口
  */
 interface FullStatus {
@@ -975,6 +997,70 @@ export class ApiClient {
     }
   }
 
+  /**
+   * 获取接入点的 MCP 服务绑定关系
+   *
+   * 返回值 services 含义：
+   * - null 表示该接入点使用所有可用的 MCP 服务（向后兼容）
+   * - 空数组表示该接入点不使用任何 MCP 服务
+   * - 非空数组表示该接入点仅使用列出的 MCP 服务
+   */
+  async getEndpointMcpBinding(
+    endpoint: string
+  ): Promise<EndpointMcpBindingResponse> {
+    const response: ApiResponse<EndpointMcpBindingResponse> =
+      await this.request("/api/endpoint/mcp-binding/get", {
+        method: "POST",
+        body: JSON.stringify({ endpoint }),
+      });
+    if (!response.success || !response.data) {
+      throw new Error(response.error?.message || "获取接入点 MCP 绑定关系失败");
+    }
+    return response.data;
+  }
+
+  /**
+   * 获取所有接入点的 MCP 服务绑定关系
+   *
+   * 返回值 bindings 是一个对象，key 为接入点 URL，value 为允许的服务名列表（null 表示使用所有服务）
+   */
+  async listEndpointMcpBindings(): Promise<EndpointMcpBindingsListResponse> {
+    const response: ApiResponse<EndpointMcpBindingsListResponse> =
+      await this.request("/api/endpoint/mcp-binding/list", {
+        method: "POST",
+      });
+    if (!response.success || !response.data) {
+      throw new Error(
+        response.error?.message || "获取所有接入点 MCP 绑定关系失败"
+      );
+    }
+    return response.data;
+  }
+
+  /**
+   * 更新接入点的 MCP 服务绑定关系
+   *
+   * @param endpoint 接入点 URL
+   * @param services 允许使用的服务名列表：
+   *   - null 表示使用所有服务（清除绑定）
+   *   - 空数组表示不使用任何服务
+   *   - 非空数组表示仅使用列出的服务
+   */
+  async updateEndpointMcpBinding(
+    endpoint: string,
+    services: string[] | null
+  ): Promise<EndpointMcpBindingResponse> {
+    const response: ApiResponse<EndpointMcpBindingResponse> =
+      await this.request("/api/endpoint/mcp-binding/update", {
+        method: "POST",
+        body: JSON.stringify({ endpoint, services }),
+      });
+    if (!response.success || !response.data) {
+      throw new Error(response.error?.message || "更新接入点 MCP 绑定关系失败");
+    }
+    return response.data;
+  }
+
   // ==================== MCP 服务器管理 API ====================
 
   /**
@@ -1209,6 +1295,8 @@ export type {
   FullStatus,
   VersionInfo,
   EndpointStatusResponse,
+  EndpointMcpBindingResponse,
+  EndpointMcpBindingsListResponse,
   MCPServerAddRequest,
   MCPServerStatus,
   MCPServerListResponse,

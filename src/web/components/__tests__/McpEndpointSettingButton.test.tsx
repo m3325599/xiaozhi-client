@@ -78,6 +78,14 @@ describe("McpEndpointSettingButton", () => {
       initialize: vi.fn().mockResolvedValue(undefined),
     });
 
+    // Mock useMcpServersWithStatus - 默认返回空服务列表
+    vi.mocked(stores.useMcpServersWithStatus).mockReturnValue({
+      servers: [],
+      loading: false,
+      refresh: vi.fn().mockResolvedValue([]),
+      lastUpdate: 0,
+    });
+
     // Mock first endpoint as connected, second as disconnected
     vi.mocked(api.apiClient.getEndpointStatus).mockImplementation(
       (endpoint) => {
@@ -114,6 +122,19 @@ describe("McpEndpointSettingButton", () => {
     });
 
     vi.mocked(api.apiClient.removeEndpoint).mockResolvedValue(undefined);
+
+    // Mock 接入点 MCP 绑定相关 API
+    vi.mocked(api.apiClient.listEndpointMcpBindings).mockResolvedValue({
+      bindings: {},
+    });
+    vi.mocked(api.apiClient.getEndpointMcpBinding).mockResolvedValue({
+      endpoint: "",
+      services: null,
+    });
+    vi.mocked(api.apiClient.updateEndpointMcpBinding).mockResolvedValue({
+      endpoint: "",
+      services: null,
+    });
   });
 
   afterEach(() => {
@@ -139,7 +160,9 @@ describe("McpEndpointSettingButton", () => {
 
       expect(screen.getByText("配置小智服务端接入点")).toBeInTheDocument();
       expect(
-        screen.getByText("点击保存后，需要重启服务才会生效。")
+        screen.getByText(
+          "管理小智服务端接入点，可配置每个接入点可用的 MCP 服务。"
+        )
       ).toBeInTheDocument();
     });
 
@@ -1082,6 +1105,563 @@ describe("McpEndpointSettingButton", () => {
         validateEndpoint("wss://example.com/mcp/?token=abc123")
       ).toBeNull();
       expect(validateEndpoint("ws://invalid-url")).toBeNull(); // 这是有效URL格式
+    });
+  });
+
+  describe("接入点 MCP 服务绑定", () => {
+    it("应该显示 MCP 绑定徽章", async () => {
+      // Mock 返回未配置绑定（使用所有服务）
+      vi.mocked(api.apiClient.listEndpointMcpBindings).mockResolvedValue({
+        bindings: {},
+      });
+
+      render(<McpEndpointSettingButton />);
+
+      const settingsButton = screen.getByRole("button", { name: "" });
+      await act(async () => {
+        fireEvent.click(settingsButton);
+      });
+
+      await waitFor(() => {
+        // 应该显示"全部 MCP"徽章表示未配置绑定
+        const allMcpBadges = screen.getAllByText("全部 MCP");
+        expect(allMcpBadges.length).toBeGreaterThan(0);
+      });
+    });
+
+    it("应该显示已绑定服务数量的徽章", async () => {
+      // Mock 返回已配置绑定
+      vi.mocked(api.apiClient.listEndpointMcpBindings).mockResolvedValue({
+        bindings: {
+          [mockEndpoints[0]]: ["service1", "service2"],
+        },
+      });
+
+      render(<McpEndpointSettingButton />);
+
+      const settingsButton = screen.getByRole("button", { name: "" });
+      await act(async () => {
+        fireEvent.click(settingsButton);
+      });
+
+      await waitFor(() => {
+        expect(screen.getByText("2 个 MCP")).toBeInTheDocument();
+      });
+    });
+
+    it("应该显示无 MCP 徽章当绑定空数组时", async () => {
+      vi.mocked(api.apiClient.listEndpointMcpBindings).mockResolvedValue({
+        bindings: {
+          [mockEndpoints[0]]: [],
+        },
+      });
+
+      render(<McpEndpointSettingButton />);
+
+      const settingsButton = screen.getByRole("button", { name: "" });
+      await act(async () => {
+        fireEvent.click(settingsButton);
+      });
+
+      await waitFor(() => {
+        expect(screen.getByText("无 MCP")).toBeInTheDocument();
+      });
+    });
+
+    it("应该显示配置 MCP 服务按钮", async () => {
+      render(<McpEndpointSettingButton />);
+
+      const settingsButton = screen.getByRole("button", { name: "" });
+      await act(async () => {
+        fireEvent.click(settingsButton);
+      });
+
+      await waitFor(() => {
+        const bindingButtons = screen.getAllByTitle(
+          "配置此接入点可用的 MCP 服务"
+        );
+        expect(bindingButtons.length).toBeGreaterThan(0);
+      });
+    });
+
+    it("点击配置按钮应该打开 MCP 绑定对话框", async () => {
+      // Mock MCP 服务列表
+      vi.mocked(stores.useMcpServersWithStatus).mockReturnValue({
+        servers: [
+          {
+            name: "test-server",
+            status: "connected",
+            connected: true,
+            tools: ["tool1"],
+            config: {
+              type: "stdio",
+              command: "node",
+            },
+          },
+        ],
+        loading: false,
+        refresh: vi.fn().mockResolvedValue([]),
+        lastUpdate: 0,
+      });
+      // Mock 当前绑定关系为 null（使用所有服务）
+      vi.mocked(api.apiClient.getEndpointMcpBinding).mockResolvedValue({
+        endpoint: mockEndpoints[0],
+        services: null,
+      });
+
+      render(<McpEndpointSettingButton />);
+
+      const settingsButton = screen.getByRole("button", { name: "" });
+      await act(async () => {
+        fireEvent.click(settingsButton);
+      });
+
+      // 等待列表加载后点击配置按钮
+      await waitFor(() => {
+        const bindingButtons = screen.getAllByTitle(
+          "配置此接入点可用的 MCP 服务"
+        );
+        expect(bindingButtons.length).toBeGreaterThan(0);
+        fireEvent.click(bindingButtons[0]);
+      });
+
+      // 应该显示绑定对话框
+      await waitFor(() => {
+        expect(
+          screen.getByText("配置接入点可用的 MCP 服务")
+        ).toBeInTheDocument();
+      });
+    });
+
+    it("MCP 绑定列表加载时应该显示加载状态", async () => {
+      // Mock MCP 服务列表加载中
+      vi.mocked(stores.useMcpServersWithStatus).mockReturnValue({
+        servers: [],
+        loading: true,
+        refresh: vi.fn().mockResolvedValue([]),
+        lastUpdate: 0,
+      });
+      // 让 getEndpointMcpBinding 保持 pending 状态
+      vi.mocked(api.apiClient.getEndpointMcpBinding).mockImplementation(
+        () => new Promise(() => {})
+      );
+
+      render(<McpEndpointSettingButton />);
+
+      const settingsButton = screen.getByRole("button", { name: "" });
+      await act(async () => {
+        fireEvent.click(settingsButton);
+      });
+
+      await waitFor(() => {
+        const bindingButtons = screen.getAllByTitle(
+          "配置此接入点可用的 MCP 服务"
+        );
+        fireEvent.click(bindingButtons[0]);
+      });
+
+      await waitFor(() => {
+        expect(
+          screen.getByText("正在加载 MCP 服务列表...")
+        ).toBeInTheDocument();
+      });
+    });
+
+    it("MCP 服务列表为空时应该显示提示信息", async () => {
+      // Mock 空的 MCP 服务列表
+      vi.mocked(stores.useMcpServersWithStatus).mockReturnValue({
+        servers: [],
+        loading: false,
+        refresh: vi.fn().mockResolvedValue([]),
+        lastUpdate: 0,
+      });
+      vi.mocked(api.apiClient.getEndpointMcpBinding).mockResolvedValue({
+        endpoint: mockEndpoints[0],
+        services: null,
+      });
+
+      render(<McpEndpointSettingButton />);
+
+      const settingsButton = screen.getByRole("button", { name: "" });
+      await act(async () => {
+        fireEvent.click(settingsButton);
+      });
+
+      await waitFor(() => {
+        const bindingButtons = screen.getAllByTitle(
+          "配置此接入点可用的 MCP 服务"
+        );
+        fireEvent.click(bindingButtons[0]);
+      });
+
+      await waitFor(() => {
+        expect(
+          screen.getByText("暂无已配置的 MCP 服务，请先在 MCP 服务管理中添加。")
+        ).toBeInTheDocument();
+      });
+    });
+
+    it("获取绑定关系失败时应该显示错误提示", async () => {
+      vi.mocked(stores.useMcpServersWithStatus).mockReturnValue({
+        servers: [],
+        loading: false,
+        refresh: vi.fn().mockResolvedValue([]),
+        lastUpdate: 0,
+      });
+      vi.mocked(api.apiClient.getEndpointMcpBinding).mockRejectedValue(
+        new Error("获取失败")
+      );
+
+      render(<McpEndpointSettingButton />);
+
+      const settingsButton = screen.getByRole("button", { name: "" });
+      await act(async () => {
+        fireEvent.click(settingsButton);
+      });
+
+      await waitFor(() => {
+        const bindingButtons = screen.getAllByTitle(
+          "配置此接入点可用的 MCP 服务"
+        );
+        fireEvent.click(bindingButtons[0]);
+      });
+
+      await waitFor(() => {
+        expect(toast.error).toHaveBeenCalledWith("获取失败");
+      });
+    });
+
+    it("点击全选按钮应该选中所有 MCP 服务", async () => {
+      const mockServers = [
+        {
+          name: "server1",
+          status: "connected" as const,
+          connected: true,
+          tools: ["tool1"],
+          config: { type: "stdio" as const, command: "node" },
+        },
+        {
+          name: "server2",
+          status: "disconnected" as const,
+          connected: false,
+          tools: [],
+          config: { type: "stdio" as const, command: "node" },
+        },
+      ];
+
+      vi.mocked(stores.useMcpServersWithStatus).mockReturnValue({
+        servers: mockServers,
+        loading: false,
+        refresh: vi.fn().mockResolvedValue([]),
+        lastUpdate: 0,
+      });
+      // 初始为空数组（无选中）
+      vi.mocked(api.apiClient.getEndpointMcpBinding).mockResolvedValue({
+        endpoint: mockEndpoints[0],
+        services: [],
+      });
+
+      render(<McpEndpointSettingButton />);
+
+      const settingsButton = screen.getByRole("button", { name: "" });
+      await act(async () => {
+        fireEvent.click(settingsButton);
+      });
+
+      await waitFor(() => {
+        const bindingButtons = screen.getAllByTitle(
+          "配置此接入点可用的 MCP 服务"
+        );
+        fireEvent.click(bindingButtons[0]);
+      });
+
+      // 等待对话框加载完成
+      await waitFor(() => {
+        expect(screen.getByText("全选")).toBeInTheDocument();
+      });
+
+      // 初始应显示 0 / 2
+      expect(screen.getByText("已选 0 / 2")).toBeInTheDocument();
+
+      // 点击全选
+      const selectAllButton = screen.getByText("全选");
+      await act(async () => {
+        fireEvent.click(selectAllButton);
+      });
+
+      // 应显示 2 / 2
+      expect(screen.getByText("已选 2 / 2")).toBeInTheDocument();
+    });
+
+    it("点击全不选按钮应该清空选中", async () => {
+      const mockServers = [
+        {
+          name: "server1",
+          status: "connected" as const,
+          connected: true,
+          tools: ["tool1"],
+          config: { type: "stdio" as const, command: "node" },
+        },
+      ];
+
+      vi.mocked(stores.useMcpServersWithStatus).mockReturnValue({
+        servers: mockServers,
+        loading: false,
+        refresh: vi.fn().mockResolvedValue([]),
+        lastUpdate: 0,
+      });
+      // 初始为全部选中
+      vi.mocked(api.apiClient.getEndpointMcpBinding).mockResolvedValue({
+        endpoint: mockEndpoints[0],
+        services: ["server1"],
+      });
+
+      render(<McpEndpointSettingButton />);
+
+      const settingsButton = screen.getByRole("button", { name: "" });
+      await act(async () => {
+        fireEvent.click(settingsButton);
+      });
+
+      await waitFor(() => {
+        const bindingButtons = screen.getAllByTitle(
+          "配置此接入点可用的 MCP 服务"
+        );
+        fireEvent.click(bindingButtons[0]);
+      });
+
+      await waitFor(() => {
+        expect(screen.getByText("已选 1 / 1")).toBeInTheDocument();
+      });
+
+      // 点击全不选
+      const selectNoneButton = screen.getByText("全不选");
+      await act(async () => {
+        fireEvent.click(selectNoneButton);
+      });
+
+      expect(screen.getByText("已选 0 / 1")).toBeInTheDocument();
+    });
+
+    it("点击使用所有服务按钮应该切换到全服务模式", async () => {
+      const mockServers = [
+        {
+          name: "server1",
+          status: "connected" as const,
+          connected: true,
+          tools: ["tool1"],
+          config: { type: "stdio" as const, command: "node" },
+        },
+      ];
+
+      vi.mocked(stores.useMcpServersWithStatus).mockReturnValue({
+        servers: mockServers,
+        loading: false,
+        refresh: vi.fn().mockResolvedValue([]),
+        lastUpdate: 0,
+      });
+      // 初始为空数组（无选中）
+      vi.mocked(api.apiClient.getEndpointMcpBinding).mockResolvedValue({
+        endpoint: mockEndpoints[0],
+        services: [],
+      });
+
+      render(<McpEndpointSettingButton />);
+
+      const settingsButton = screen.getByRole("button", { name: "" });
+      await act(async () => {
+        fireEvent.click(settingsButton);
+      });
+
+      await waitFor(() => {
+        const bindingButtons = screen.getAllByTitle(
+          "配置此接入点可用的 MCP 服务"
+        );
+        fireEvent.click(bindingButtons[0]);
+      });
+
+      await waitFor(() => {
+        expect(screen.getByText("已选 0 / 1")).toBeInTheDocument();
+      });
+
+      // 点击使用所有服务
+      const useAllButton = screen.getByText("使用所有服务");
+      await act(async () => {
+        fireEvent.click(useAllButton);
+      });
+
+      // 应显示 1 / 1（全部选中）
+      expect(screen.getByText("已选 1 / 1")).toBeInTheDocument();
+
+      // 应显示提示信息
+      expect(screen.getByText(/当前为"使用所有服务"模式/)).toBeInTheDocument();
+    });
+
+    it("保存成功时应该调用 updateEndpointMcpBinding 并显示成功提示", async () => {
+      const mockServers = [
+        {
+          name: "server1",
+          status: "connected" as const,
+          connected: true,
+          tools: ["tool1"],
+          config: { type: "stdio" as const, command: "node" },
+        },
+      ];
+
+      vi.mocked(stores.useMcpServersWithStatus).mockReturnValue({
+        servers: mockServers,
+        loading: false,
+        refresh: vi.fn().mockResolvedValue([]),
+        lastUpdate: 0,
+      });
+      vi.mocked(api.apiClient.getEndpointMcpBinding).mockResolvedValue({
+        endpoint: mockEndpoints[0],
+        services: null, // 默认使用所有服务
+      });
+      vi.mocked(api.apiClient.updateEndpointMcpBinding).mockResolvedValue({
+        endpoint: mockEndpoints[0],
+        services: null,
+      });
+
+      render(<McpEndpointSettingButton />);
+
+      const settingsButton = screen.getByRole("button", { name: "" });
+      await act(async () => {
+        fireEvent.click(settingsButton);
+      });
+
+      // 打开绑定对话框
+      await waitFor(() => {
+        const bindingButtons = screen.getAllByTitle(
+          "配置此接入点可用的 MCP 服务"
+        );
+        fireEvent.click(bindingButtons[0]);
+      });
+
+      // 等待对话框加载并点击保存
+      await waitFor(() => {
+        const saveButton = screen.getByText("保存");
+        expect(saveButton).toBeInTheDocument();
+        fireEvent.click(saveButton);
+      });
+
+      // 应调用 updateEndpointMcpBinding（services 为 null 因为初始是 useAllServices）
+      await waitFor(() => {
+        expect(api.apiClient.updateEndpointMcpBinding).toHaveBeenCalledWith(
+          mockEndpoints[0],
+          null
+        );
+        expect(toast.success).toHaveBeenCalledWith("接入点 MCP 服务绑定已更新");
+      });
+    });
+
+    it("保存失败时应该显示错误信息", async () => {
+      const errorMessage = "保存失败";
+      vi.mocked(stores.useMcpServersWithStatus).mockReturnValue({
+        servers: [
+          {
+            name: "server1",
+            status: "connected" as const,
+            connected: true,
+            tools: ["tool1"],
+            config: { type: "stdio" as const, command: "node" },
+          },
+        ],
+        loading: false,
+        refresh: vi.fn().mockResolvedValue([]),
+        lastUpdate: 0,
+      });
+      vi.mocked(api.apiClient.getEndpointMcpBinding).mockResolvedValue({
+        endpoint: mockEndpoints[0],
+        services: null,
+      });
+      vi.mocked(api.apiClient.updateEndpointMcpBinding).mockRejectedValue(
+        new Error(errorMessage)
+      );
+
+      render(<McpEndpointSettingButton />);
+
+      const settingsButton = screen.getByRole("button", { name: "" });
+      await act(async () => {
+        fireEvent.click(settingsButton);
+      });
+
+      await waitFor(() => {
+        const bindingButtons = screen.getAllByTitle(
+          "配置此接入点可用的 MCP 服务"
+        );
+        fireEvent.click(bindingButtons[0]);
+      });
+
+      await waitFor(() => {
+        const saveButton = screen.getByText("保存");
+        fireEvent.click(saveButton);
+      });
+
+      await waitFor(() => {
+        expect(toast.error).toHaveBeenCalledWith(errorMessage);
+      });
+    });
+
+    it("切换服务勾选状态应该更新已选数量", async () => {
+      const mockServers = [
+        {
+          name: "server1",
+          status: "connected" as const,
+          connected: true,
+          tools: ["tool1"],
+          config: { type: "stdio" as const, command: "node" },
+        },
+        {
+          name: "server2",
+          status: "connected" as const,
+          connected: true,
+          tools: ["tool2"],
+          config: { type: "stdio" as const, command: "node" },
+        },
+      ];
+
+      vi.mocked(stores.useMcpServersWithStatus).mockReturnValue({
+        servers: mockServers,
+        loading: false,
+        refresh: vi.fn().mockResolvedValue([]),
+        lastUpdate: 0,
+      });
+      // 初始未选中任何服务
+      vi.mocked(api.apiClient.getEndpointMcpBinding).mockResolvedValue({
+        endpoint: mockEndpoints[0],
+        services: [],
+      });
+
+      render(<McpEndpointSettingButton />);
+
+      const settingsButton = screen.getByRole("button", { name: "" });
+      await act(async () => {
+        fireEvent.click(settingsButton);
+      });
+
+      await waitFor(() => {
+        const bindingButtons = screen.getAllByTitle(
+          "配置此接入点可用的 MCP 服务"
+        );
+        fireEvent.click(bindingButtons[0]);
+      });
+
+      await waitFor(() => {
+        expect(screen.getByText("已选 0 / 2")).toBeInTheDocument();
+      });
+
+      // 点击 server1 的复选框（取第一个 checkbox）
+      const checkboxes = screen.getAllByRole("checkbox");
+      expect(checkboxes.length).toBeGreaterThan(0);
+      await act(async () => {
+        fireEvent.click(checkboxes[0]);
+      });
+
+      // 应显示 1 / 2
+      await waitFor(() => {
+        expect(screen.getByText("已选 1 / 2")).toBeInTheDocument();
+      });
     });
   });
 });
