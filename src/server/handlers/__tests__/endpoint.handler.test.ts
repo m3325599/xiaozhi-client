@@ -685,7 +685,7 @@ describe("EndpointHandler", () => {
       expect(responseData.success).toBe(true);
       expect(responseData.data.endpoint).toBe(endpoint);
       expect(mockConnectionManager.addEndpoint).toHaveBeenCalled();
-      expect(cm.addMcpEndpoint).toHaveBeenCalledWith(endpoint);
+      expect(cm.addMcpEndpoint).toHaveBeenCalledWith(endpoint, undefined);
     });
 
     it("应该返回409当端点已存在时", async () => {

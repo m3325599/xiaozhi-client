@@ -44,7 +44,8 @@ export interface EventBusEvents {
       | "reconnect"
       | "add"
       | "remove"
-      | "mcp_binding_update";
+      | "mcp_binding_update"
+      | "name_update";
     success: boolean;
     message?: string;
     timestamp: number;

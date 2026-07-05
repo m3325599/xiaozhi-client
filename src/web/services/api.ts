@@ -128,6 +128,18 @@ interface EndpointMcpBindingsListResponse {
 }
 
 /**
+ * 接入点名称响应接口
+ *
+ * name 含义：
+ * - null 表示该接入点未设置名称（显示截断后的 URL）
+ * - 非空字符串表示该接入点的自定义名称
+ */
+interface EndpointNameResponse {
+  endpoint: string;
+  name: string | null;
+}
+
+/**
  * 完整状态接口
  */
 interface FullStatus {
@@ -969,13 +981,23 @@ export class ApiClient {
 
   /**
    * 添加新接入点
+   *
+   * @param endpoint 接入点 URL
+   * @param name 可选的接入点名称（用于 UI 显示）
    */
-  async addEndpoint(endpoint: string): Promise<EndpointStatusResponse> {
+  async addEndpoint(
+    endpoint: string,
+    name?: string
+  ): Promise<EndpointStatusResponse> {
+    const body: { endpoint: string; name?: string } = { endpoint };
+    if (name?.trim()) {
+      body.name = name.trim();
+    }
     const response: ApiResponse<EndpointStatusResponse> = await this.request(
       "/api/endpoint/add",
       {
         method: "POST",
-        body: JSON.stringify({ endpoint }),
+        body: JSON.stringify(body),
       }
     );
     if (!response.success || !response.data) {
@@ -1057,6 +1079,31 @@ export class ApiClient {
       });
     if (!response.success || !response.data) {
       throw new Error(response.error?.message || "更新接入点 MCP 绑定关系失败");
+    }
+    return response.data;
+  }
+
+  /**
+   * 更新接入点的名称
+   *
+   * @param endpoint 接入点 URL
+   * @param name 接入点名称：
+   *   - null 或空字符串表示删除名称（回退为显示 URL）
+   *   - 非空字符串表示设置/更新名称
+   */
+  async updateEndpointName(
+    endpoint: string,
+    name: string | null
+  ): Promise<EndpointNameResponse> {
+    const response: ApiResponse<EndpointNameResponse> = await this.request(
+      "/api/endpoint/name/update",
+      {
+        method: "POST",
+        body: JSON.stringify({ endpoint, name }),
+      }
+    );
+    if (!response.success || !response.data) {
+      throw new Error(response.error?.message || "更新接入点名称失败");
     }
     return response.data;
   }
@@ -1297,6 +1344,7 @@ export type {
   EndpointStatusResponse,
   EndpointMcpBindingResponse,
   EndpointMcpBindingsListResponse,
+  EndpointNameResponse,
   MCPServerAddRequest,
   MCPServerStatus,
   MCPServerListResponse,

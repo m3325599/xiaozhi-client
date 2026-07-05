@@ -50,6 +50,7 @@ export {
   useConfigIsUpdating,
   useConfigError,
   useMcpEndpoint,
+  useEndpointNames,
   useMcpServers,
   useMcpServerConfig,
   useConnectionConfig,

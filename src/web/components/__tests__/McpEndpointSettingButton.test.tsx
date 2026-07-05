@@ -710,7 +710,9 @@ describe("McpEndpointSettingButton", () => {
 
       expect(screen.getByText("添加新的接入点")).toBeInTheDocument();
       expect(
-        screen.getByText("请输入小智服务端接入点地址")
+        screen.getByText(
+          "请输入小智服务端接入点地址，可设置一个便于识别的名称"
+        )
       ).toBeInTheDocument();
     });
 
@@ -743,7 +745,10 @@ describe("McpEndpointSettingButton", () => {
         fireEvent.click(confirmButton);
       });
 
-      expect(api.apiClient.addEndpoint).toHaveBeenCalledWith(newEndpoint);
+      expect(api.apiClient.addEndpoint).toHaveBeenCalledWith(
+        newEndpoint,
+        undefined
+      );
       expect(stores.useConfigActions().refreshConfig).toHaveBeenCalled();
       expect(toast.success).toHaveBeenCalledWith("接入点添加成功");
     });

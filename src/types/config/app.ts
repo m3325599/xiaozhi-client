@@ -95,6 +95,23 @@ export interface AppConfig {
    * ```
    */
   endpointMcpBindings?: Record<string, string[]>;
+  /**
+   * 接入点名称映射
+   *
+   * key 为接入点 URL，value 为用户自定义的接入点名称（用于在 UI 中显示）。
+   * 未在此配置中的接入点将显示截断后的 URL。
+   *
+   * @example
+   * ```json
+   * {
+   *   "endpointNames": {
+   *     "wss://api.xiaozhi.me/mcp/?token=abc": "客厅音箱",
+   *     "wss://api.xiaozhi.me/mcp/?token=xyz": "卧室音箱"
+   *   }
+   * }
+   * ```
+   */
+  endpointNames?: Record<string, string>;
   connection?: ConnectionConfig;
   modelscope?: ModelScopeConfig;
   webUI?: WebUIConfig;

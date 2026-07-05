@@ -49,15 +49,16 @@ export class EndpointHandler {
    * 从请求体中解析端点参数
    * @param c Hono 上下文
    * @param errorErrorCode 错误码，用于区分不同操作的错误
-   * @returns 解析结果，成功时包含 endpoint，失败时包含可直接返回的 Response
+   * @returns 解析结果，成功时包含 endpoint（以及可选的 name），失败时包含可直接返回的 Response
    */
   private async parseEndpointFromBody(
     c: Context<AppContext>,
     errorErrorCode: string
   ): Promise<
-    { ok: true; endpoint: string } | { ok: false; response: Response }
+    | { ok: true; endpoint: string; name?: string }
+    | { ok: false; response: Response }
   > {
-    let body: { endpoint: string };
+    let body: { endpoint: string; name?: unknown };
     try {
       body = await c.req.json();
     } catch (error) {
@@ -83,7 +84,13 @@ export class EndpointHandler {
       };
     }
 
-    return { ok: true, endpoint };
+    // 解析可选的 name 字段（非字符串或未提供时为 undefined）
+    const name =
+      typeof body.name === "string" && body.name.trim()
+        ? body.name.trim()
+        : undefined;
+
+    return { ok: true, endpoint, name };
   }
 
   /**
@@ -344,7 +351,7 @@ export class EndpointHandler {
 
       // 6. 更新配置文件
       try {
-        this.configManager.addMcpEndpoint(endpoint);
+        this.configManager.addMcpEndpoint(endpoint, parseResult.name);
         this.logger.debug(`端点已添加到配置文件: ${endpoint}`);
       } catch (configError) {
         this.logger.error(`添加端点到配置文件失败: ${endpoint}`, configError);
@@ -668,6 +675,95 @@ export class EndpointHandler {
       return c.fail(
         "ENDPOINT_BINDING_UPDATE_ERROR",
         error instanceof Error ? error.message : "更新接入点 MCP 绑定失败",
+        undefined,
+        500
+      );
+    }
+  }
+
+  /**
+   * 更新接入点的名称
+   * POST /api/endpoint/name/update
+   *
+   * 请求体：{ endpoint: string, name: string | null }
+   *   - name 为 null 或空字符串表示删除名称（回退为显示 URL）
+   *   - name 为非空字符串表示设置/更新名称
+   */
+  async updateEndpointName(c: Context<AppContext>): Promise<Response> {
+    let body: { endpoint: string; name: string | null };
+    try {
+      body = await c.req.json();
+    } catch (error) {
+      this.logger.error("JSON 解析失败:", error);
+      return c.fail(
+        "ENDPOINT_NAME_UPDATE_ERROR",
+        "JSON 解析失败",
+        error instanceof Error ? error.message : undefined,
+        500
+      );
+    }
+
+    const { endpoint, name } = body;
+
+    // 验证 endpoint 参数
+    if (!endpoint || typeof endpoint !== "string") {
+      return c.fail("INVALID_ENDPOINT", "端点参数无效", undefined, 500);
+    }
+
+    // 验证 name 参数：必须是字符串或 null
+    if (name !== null && typeof name !== "string") {
+      return c.fail(
+        "INVALID_NAME",
+        "name 参数无效，必须是字符串或 null",
+        undefined,
+        500
+      );
+    }
+
+    this.logger.info(
+      `处理更新接入点名称请求: ${endpoint}, name=${
+        name === null || name.trim() === "" ? "(删除)" : name
+      }`
+    );
+
+    try {
+      // 检查端点是否存在
+      const endpointInstance = this.endpointManager.getEndpoint(endpoint);
+      if (!endpointInstance) {
+        return c.fail("ENDPOINT_NOT_FOUND", "端点不存在", undefined, 500);
+      }
+
+      // 持久化到配置文件
+      this.configManager.updateEndpointName(endpoint, name);
+
+      // 发送事件通知
+      this.eventBus.emitEvent("endpoint:status:changed", {
+        endpoint,
+        connected: endpointInstance.isConnected(),
+        operation: "name_update",
+        success: true,
+        message: "接入点名称更新成功",
+        timestamp: Date.now(),
+        source: "http-api",
+      });
+
+      this.logger.info(`接入点名称更新成功: ${endpoint}`);
+
+      // 返回最终的名称（删除后为 null）
+      const finalName = this.configManager.getEndpointName(endpoint) ?? null;
+
+      return c.success(
+        {
+          endpoint,
+          name: finalName,
+        },
+        "接入点名称更新成功"
+      );
+    } catch (error) {
+      this.logger.error("更新接入点名称失败:", error);
+      return c.fail(
+        "ENDPOINT_NAME_UPDATE_ERROR",
+        error instanceof Error ? error.message : "更新接入点名称失败",
         undefined,
         500
       );

@@ -449,6 +449,14 @@ export const useMcpEndpoint = () =>
   useConfigStore((state) => state.config?.mcpEndpoint);
 
 /**
+ * 获取接入点名称映射
+ *
+ * key 为接入点 URL，value 为用户自定义的名称
+ */
+export const useEndpointNames = () =>
+  useConfigStore((state) => state.config?.endpointNames);
+
+/**
  * 获取 MCP 服务工具配置
  */
 export const useMcpServerConfig = () =>

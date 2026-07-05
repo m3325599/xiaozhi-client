@@ -448,8 +448,11 @@ export class ConfigManager {
 
   /**
    * 添加 MCP 端点
+   *
+   * @param endpoint - 端点 URL
+   * @param name - 可选的端点名称（用于 UI 显示）
    */
-  public addMcpEndpoint(endpoint: string): void {
+  public addMcpEndpoint(endpoint: string, name?: string): void {
     if (!endpoint || typeof endpoint !== "string") {
       throw new Error("MCP 端点必须是非空字符串");
     }
@@ -464,13 +467,22 @@ export class ConfigManager {
 
     const newEndpoints = [...currentEndpoints, endpoint];
     config.mcpEndpoint = newEndpoints;
+
+    // 如果提供了名称，则保存到 endpointNames
+    if (name && typeof name === "string" && name.trim()) {
+      if (!config.endpointNames) {
+        config.endpointNames = {};
+      }
+      config.endpointNames[endpoint] = name.trim();
+    }
+
     this.saveConfig(config);
   }
 
   /**
    * 移除 MCP 端点
    *
-   * 注意：同时会清理该端点的 MCP 服务绑定关系
+   * 注意：同时会清理该端点的 MCP 服务绑定关系和名称
    */
   public removeMcpEndpoint(endpoint: string): void {
     if (!endpoint || typeof endpoint !== "string") {
@@ -494,7 +506,66 @@ export class ConfigManager {
       delete config.endpointMcpBindings[endpoint];
     }
 
+    // 同时清理该端点的名称
+    if (config.endpointNames && endpoint in config.endpointNames) {
+      delete config.endpointNames[endpoint];
+    }
+
     this.saveConfig(config);
+  }
+
+  /**
+   * 获取所有接入点的名称映射
+   */
+  public getEndpointNames(): Record<string, string> {
+    const config = this.getConfig();
+    return config.endpointNames ? { ...config.endpointNames } : {};
+  }
+
+  /**
+   * 获取指定接入点的名称
+   *
+   * @param endpoint - 接入点 URL
+   * @returns 名称，如果未设置则返回 undefined
+   */
+  public getEndpointName(endpoint: string): string | undefined {
+    const config = this.getConfig();
+    return config.endpointNames?.[endpoint];
+  }
+
+  /**
+   * 更新接入点的名称
+   *
+   * @param endpoint - 接入点 URL
+   * @param name - 接入点名称，传空字符串或 null 表示删除名称
+   */
+  public updateEndpointName(endpoint: string, name: string | null): void {
+    if (!endpoint || typeof endpoint !== "string") {
+      throw new Error("接入点 URL 必须是非空字符串");
+    }
+
+    const config = this.getMutableConfig();
+
+    // 初始化 endpointNames（如果尚未存在）
+    if (!config.endpointNames) {
+      config.endpointNames = {};
+    }
+
+    // 空字符串或 null 表示删除名称
+    if (name === null || name.trim() === "") {
+      delete config.endpointNames[endpoint];
+    } else {
+      config.endpointNames[endpoint] = name.trim();
+    }
+
+    this.saveConfig(config);
+
+    // 发射配置更新事件
+    this.emitEvent("config:updated", {
+      type: "endpoint_name",
+      endpoint,
+      timestamp: new Date(),
+    });
   }
 
   /**

@@ -27,6 +27,7 @@ import { type EndpointStatusResponse, apiClient } from "@/services/api";
 import {
   useConfig,
   useConfigActions,
+  useEndpointNames,
   useMcpEndpoint,
   useMcpServersWithStatus,
 } from "@/stores/config";
@@ -34,6 +35,7 @@ import {
   BadgeInfoIcon,
   CopyIcon,
   Loader2Icon,
+  PencilIcon,
   PlusIcon,
   ServerIcon,
   SettingsIcon,
@@ -88,6 +90,7 @@ export function McpEndpointSettingButton() {
   const [isDeleting, setIsDeleting] = useState(false);
   const [addDialogOpen, setAddDialogOpen] = useState(false);
   const [newEndpoint, setNewEndpoint] = useState("");
+  const [newEndpointName, setNewEndpointName] = useState("");
   const [isAdding, setIsAdding] = useState(false);
   const [validationError, setValidationError] = useState("");
 
@@ -99,6 +102,12 @@ export function McpEndpointSettingButton() {
     Record<string, string[] | null>
   >({});
 
+  // 接入点名称编辑弹窗状态
+  const [editNameDialogOpen, setEditNameDialogOpen] = useState(false);
+  const [editingEndpoint, setEditingEndpoint] = useState<string>("");
+  const [editingName, setEditingName] = useState("");
+  const [isSavingName, setIsSavingName] = useState(false);
+
   // 接入点状态管理
   const [endpointStates, setEndpointStates] = useState<
     Record<string, EndpointState>
@@ -106,6 +115,7 @@ export function McpEndpointSettingButton() {
 
   const config = useConfig();
   const mcpEndpoint = useMcpEndpoint();
+  const endpointNames = useEndpointNames() ?? {};
   const { refreshConfig } = useConfigActions();
   // MCP 服务列表（带连接状态）
   const { servers: mcpServers, loading: mcpServersLoading } =
@@ -325,10 +335,14 @@ export function McpEndpointSettingButton() {
 
     setIsAdding(true);
     try {
-      // 调用后端 API 添加接入点
-      const endpointStatus = await apiClient.addEndpoint(newEndpoint);
+      // 调用后端 API 添加接入点（可选传名称）
+      const trimmedName = newEndpointName.trim();
+      const endpointStatus = await apiClient.addEndpoint(
+        newEndpoint,
+        trimmedName || undefined
+      );
 
-      // 刷新配置数据以更新 mcpEndpoints 列表
+      // 刷新配置数据以更新 mcpEndpoints 列表和 endpointNames
       await refreshConfig();
 
       // 初始化新接入点的状态
@@ -349,6 +363,7 @@ export function McpEndpointSettingButton() {
       toast.success("接入点添加成功");
       setAddDialogOpen(false);
       setNewEndpoint("");
+      setNewEndpointName("");
       setValidationError("");
     } catch (error) {
       console.error("添加接入点失败:", error);
@@ -361,8 +376,38 @@ export function McpEndpointSettingButton() {
   // 打开添加接入点对话框
   const openAddDialog = () => {
     setNewEndpoint("");
+    setNewEndpointName("");
     setValidationError("");
     setAddDialogOpen(true);
+  };
+
+  // 打开编辑名称对话框
+  const openEditNameDialog = (endpoint: string) => {
+    setEditingEndpoint(endpoint);
+    setEditingName(endpointNames[endpoint] ?? "");
+    setEditNameDialogOpen(true);
+  };
+
+  // 更新接入点名称
+  const handleUpdateEndpointName = async () => {
+    const trimmedName = editingName.trim();
+    setIsSavingName(true);
+    try {
+      await apiClient.updateEndpointName(editingEndpoint, trimmedName || null);
+      // 刷新配置以同步 endpointNames
+      await refreshConfig();
+      toast.success("接入点名称已更新");
+      setEditNameDialogOpen(false);
+      setEditingEndpoint("");
+      setEditingName("");
+    } catch (error) {
+      console.error("更新接入点名称失败:", error);
+      toast.error(
+        error instanceof Error ? error.message : "更新接入点名称失败"
+      );
+    } finally {
+      setIsSavingName(false);
+    }
   };
 
   // 处理输入变化
@@ -453,22 +498,37 @@ export function McpEndpointSettingButton() {
               : bindingCount === 0
                 ? "无 MCP"
                 : `${bindingCount} 个 MCP`;
+            // 当前接入点的自定义名称
+            const endpointName = endpointNames[item];
 
             return (
               <div
                 key={item}
-                className="flex flex-col sm:flex-row items-start sm:items-center justify-between p-4 bg-slate-50 rounded-md font-mono gap-3 transition-all duration-200 hover:bg-slate-100"
+                className="flex flex-col sm:flex-row items-start sm:items-center justify-between p-4 bg-muted/50 rounded-md font-mono gap-3 transition-all duration-200 hover:bg-muted"
               >
                 <div className="flex flex-col sm:flex-row items-start sm:items-center gap-2 sm:gap-3 flex-1 min-w-0">
-                  <span className="flex-1 text-ellipsis overflow-hidden whitespace-nowrap text-sm sm:text-base">
-                    {sliceEndpoint(item)}
-                  </span>
+                  <div className="flex flex-col gap-0.5 flex-1 min-w-0">
+                    {endpointName && (
+                      <span className="text-sm sm:text-base font-medium text-foreground truncate">
+                        {endpointName}
+                      </span>
+                    )}
+                    <span
+                      className={`text-ellipsis overflow-hidden whitespace-nowrap text-muted-foreground ${
+                        endpointName
+                          ? "text-xs sm:text-sm"
+                          : "text-sm sm:text-base"
+                      }`}
+                    >
+                      {sliceEndpoint(item)}
+                    </span>
+                  </div>
                   {/* 连接状态显示 */}
                   <Badge
                     className={`flex items-center gap-1 transition-all duration-200 text-xs sm:text-sm ${
                       isConnected
-                        ? "bg-green-100 text-green-800 border-green-200 hover:text-green-800 hover:border-green-200 hover:bg-green-100"
-                        : "bg-gray-100 text-gray-600 border-gray-200 hover:bg-gray-100 hover:text-gray-600 hover:border-gray-200"
+                        ? "bg-green-100 text-green-800 border-green-200 hover:text-green-800 hover:border-green-200 hover:bg-green-100 dark:bg-green-950/60 dark:text-green-300 dark:border-green-800 dark:hover:bg-green-950 dark:hover:text-green-200 dark:hover:border-green-700"
+                        : "bg-gray-100 text-gray-600 border-gray-200 hover:bg-gray-100 hover:text-gray-600 hover:border-gray-200 dark:bg-gray-800/60 dark:text-gray-300 dark:border-gray-700 dark:hover:bg-gray-800 dark:hover:text-gray-200 dark:hover:border-gray-600"
                     }`}
                   >
                     {isOperating ? (
@@ -492,10 +552,10 @@ export function McpEndpointSettingButton() {
                     }
                     className={`flex items-center gap-1 text-xs ${
                       isUnbound
-                        ? "bg-blue-50 text-blue-700 border-blue-200"
+                        ? "bg-blue-50 text-blue-700 border-blue-200 dark:bg-blue-950/50 dark:text-blue-300 dark:border-blue-800"
                         : bindingCount === 0
-                          ? "bg-amber-50 text-amber-700 border-amber-200"
-                          : "bg-purple-50 text-purple-700 border-purple-200"
+                          ? "bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/50 dark:text-amber-300 dark:border-amber-800"
+                          : "bg-purple-50 text-purple-700 border-purple-200 dark:bg-purple-950/50 dark:text-purple-300 dark:border-purple-800"
                     }`}
                   >
                     <ServerIcon className="size-3" />
@@ -511,6 +571,16 @@ export function McpEndpointSettingButton() {
                     className="transition-all duration-200 hover:scale-105"
                   >
                     <CopyIcon className="size-4" />
+                  </Button>
+                  {/* 编辑名称按钮 */}
+                  <Button
+                    variant="outline"
+                    size="icon"
+                    onClick={() => openEditNameDialog(item)}
+                    title={endpointName ? "编辑名称" : "设置名称"}
+                    className="transition-all duration-200 hover:scale-105 hover:text-blue-600"
+                  >
+                    <PencilIcon className="size-4" />
                   </Button>
                   {/* 配置 MCP 服务按钮 */}
                   <Button
@@ -622,9 +692,20 @@ export function McpEndpointSettingButton() {
         <DialogContent className="sm:max-w-[500px]">
           <DialogHeader>
             <DialogTitle>添加新的接入点</DialogTitle>
-            <DialogDescription>请输入小智服务端接入点地址</DialogDescription>
+            <DialogDescription>
+              请输入小智服务端接入点地址，可设置一个便于识别的名称
+            </DialogDescription>
           </DialogHeader>
           <div className="grid gap-4 py-4">
+            <div className="space-y-2">
+              <Input
+                placeholder="接入点名称（可选），例如：客厅音箱、卧室设备"
+                value={newEndpointName}
+                onChange={(e) => setNewEndpointName(e.target.value)}
+                disabled={isAdding}
+                className="text-sm"
+              />
+            </div>
             <div className="space-y-2">
               <Input
                 placeholder="请输入接入点地址，例如：wss://api.xiaozhi.me/mcp/?token=... 或 ws(s)://<hostname>:<port>"
@@ -649,6 +730,43 @@ export function McpEndpointSettingButton() {
               disabled={isAdding || !newEndpoint.trim()}
             >
               {isAdding ? "添加中..." : "确定"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* 编辑接入点名称对话框 */}
+      <Dialog open={editNameDialogOpen} onOpenChange={setEditNameDialogOpen}>
+        <DialogContent className="sm:max-w-[500px]">
+          <DialogHeader>
+            <DialogTitle>编辑接入点名称</DialogTitle>
+            <DialogDescription>
+              为接入点设置一个便于识别的名称（如"客厅音箱"），留空则恢复显示 URL
+            </DialogDescription>
+          </DialogHeader>
+          <div className="grid gap-4 py-4">
+            <div className="space-y-2">
+              <Input
+                placeholder="请输入接入点名称"
+                value={editingName}
+                onChange={(e) => setEditingName(e.target.value)}
+                disabled={isSavingName}
+                className="text-sm"
+                autoFocus
+              />
+              <p className="text-xs text-muted-foreground break-all font-mono">
+                {sliceEndpoint(editingEndpoint)}
+              </p>
+            </div>
+          </div>
+          <DialogFooter>
+            <DialogClose asChild>
+              <Button variant="outline" disabled={isSavingName}>
+                取消
+              </Button>
+            </DialogClose>
+            <Button onClick={handleUpdateEndpointName} disabled={isSavingName}>
+              {isSavingName ? "保存中..." : "保存"}
             </Button>
           </DialogFooter>
         </DialogContent>

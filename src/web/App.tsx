@@ -1,8 +1,8 @@
 import { Toaster } from "@/components/ui/sonner";
 import { RestartNotificationProvider } from "@/hooks/useRestartNotifications";
-import { ThemeProvider } from "next-themes";
 import DashboardPage from "@/pages/DashboardPage";
 import { NetworkServiceProvider } from "@/providers/NetworkServiceProvider";
+import { ThemeProvider } from "next-themes";
 import { Navigate, Route, Routes } from "react-router-dom";
 
 function App() {
