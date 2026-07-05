@@ -149,7 +149,13 @@ export class EndpointManager extends EventEmitter {
       const endpointInstance = new EndpointClass(
         endpoint,
         adapter,
-        this.config?.defaultReconnectDelay
+        this.config?.defaultReconnectDelay,
+        {
+          heartbeatInterval: this.config?.heartbeatInterval,
+          heartbeatTimeout: this.config?.heartbeatTimeout,
+          autoReconnect: this.config?.autoReconnect,
+          maxReconnectAttempts: this.config?.maxReconnectAttempts,
+        }
       );
 
       this.addEndpointInternal(endpointInstance);
