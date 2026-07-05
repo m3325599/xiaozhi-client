@@ -61,6 +61,7 @@ export class MCPServiceManager extends EventEmitter {
   private toolCallLogger: ToolCallLogger; // 工具调用记录器
   private retryTimers: Map<string, NodeJS.Timeout> = new Map(); // 重试定时器
   private failedServices: Set<string> = new Set(); // 失败的服务集合
+  private customMCPRefreshTimer: NodeJS.Timeout | null = null; // CustomMCPHandler 刷新去抖定时器
 
   private messageHandler: MCPMessageHandler;
 
@@ -1146,16 +1147,31 @@ export class MCPServiceManager extends EventEmitter {
 
   /**
    * 刷新CustomMCPHandler的私有方法
+   *
+   * 使用 500ms 去抖，避免在服务频繁连接/断开时重复加载 Coze 工具配置。
+   * 多次快速调用只会触发一次实际的 initialize()。
    */
   private async refreshCustomMCPHandler(): Promise<void> {
-    try {
-      logger.debug("重新初始化CustomMCPHandler");
-      this.customMCPHandler.initialize();
-      logger.debug("CustomMCPHandler重新初始化完成");
-    } catch (error) {
-      logger.error("CustomMCPHandler重新初始化失败", { error });
-      throw error;
+    // 清除之前挂起的去抖定时器
+    if (this.customMCPRefreshTimer) {
+      clearTimeout(this.customMCPRefreshTimer);
     }
+
+    // 返回一个 Promise，在去抖定时器触发后 resolve
+    return new Promise((resolve, reject) => {
+      this.customMCPRefreshTimer = setTimeout(() => {
+        this.customMCPRefreshTimer = null;
+        try {
+          logger.debug("重新初始化CustomMCPHandler");
+          this.customMCPHandler.initialize();
+          logger.debug("CustomMCPHandler重新初始化完成");
+          resolve();
+        } catch (error) {
+          logger.error("CustomMCPHandler重新初始化失败", { error });
+          reject(error);
+        }
+      }, 500);
+    });
   }
 
   /**
@@ -1641,6 +1657,9 @@ export class MCPServiceManager extends EventEmitter {
 
   /**
    * 启动管理器
+   *
+   * 仅初始化 CustomMCPHandler 并标记运行状态，不启动 MCP 服务。
+   * MCP 服务由 startAllServices() 单独启动，避免重复初始化 CustomMCPHandler。
    */
   public async start(): Promise<void> {
     if (this.isRunning) {
@@ -1650,7 +1669,9 @@ export class MCPServiceManager extends EventEmitter {
     logger.info("启动 MCP 服务管理器");
 
     try {
-      await this.startAllServices();
+      // 仅初始化 CustomMCPHandler，不调用 startAllServices()
+      // MCP 服务的实际启动由 loadMCPServicesFromConfig 后调用 startAllServices() 完成
+      this.customMCPHandler.initialize();
       this.isRunning = true;
 
       logger.info("MCP 服务管理器启动成功");
@@ -1870,6 +1891,12 @@ export class MCPServiceManager extends EventEmitter {
    */
   async cleanup(): Promise<void> {
     await this.stopAllServices();
+
+    // 清理 CustomMCPHandler 去抖定时器
+    if (this.customMCPRefreshTimer) {
+      clearTimeout(this.customMCPRefreshTimer);
+      this.customMCPRefreshTimer = null;
+    }
 
     // 清理事件监听器，防止内存泄漏
     this.eventBus.offEvent(

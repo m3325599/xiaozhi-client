@@ -135,6 +135,7 @@ function createMockEndpointManager(): any {
     addEndpoint: vi.fn(),
     getEndpoints: vi.fn().mockReturnValue([]),
     reconnect: vi.fn().mockResolvedValue(undefined),
+    reconnectEndpointsForService: vi.fn().mockResolvedValue(undefined),
   };
 }
 
@@ -589,7 +590,7 @@ describe("WebServer setupMCPServerChangeListener 事件监听器", () => {
 
     // 等待异步处理
     await vi.waitFor(() => {
-      expect(mockManager.reconnect).toHaveBeenCalled();
+      expect(mockManager.reconnectEndpointsForService).toHaveBeenCalled();
     });
   });
 
@@ -610,7 +611,8 @@ describe("WebServer setupMCPServerChangeListener 事件监听器", () => {
     // 给异步代码一点时间执行
     await new Promise((resolve) => setTimeout(resolve, 10));
 
-    // 验证重连未被调用
+    // 验证选择性重连未被调用（reconnect 也不应被调用）
+    expect(mockManager.reconnectEndpointsForService).not.toHaveBeenCalled();
     expect(mockManager.reconnect).not.toHaveBeenCalled();
   });
 
@@ -619,7 +621,9 @@ describe("WebServer setupMCPServerChangeListener 事件监听器", () => {
     mockManager.getConnectionStatus.mockReturnValue([
       { endpoint: "ws://example.com", connected: true },
     ]);
-    mockManager.reconnect.mockRejectedValue(new Error("重连失败"));
+    mockManager.reconnectEndpointsForService.mockRejectedValue(
+      new Error("重连失败")
+    );
     webServer.setXiaozhiConnectionManager(mockManager);
 
     const eventBus = (webServer as any).eventBus;

@@ -469,6 +469,8 @@ export class ConfigManager {
 
   /**
    * 移除 MCP 端点
+   *
+   * 注意：同时会清理该端点的 MCP 服务绑定关系
    */
   public removeMcpEndpoint(endpoint: string): void {
     if (!endpoint || typeof endpoint !== "string") {
@@ -486,7 +488,105 @@ export class ConfigManager {
 
     const newEndpoints = currentEndpoints.filter((ep) => ep !== endpoint);
     config.mcpEndpoint = newEndpoints;
+
+    // 同时清理该端点的 MCP 服务绑定关系
+    if (config.endpointMcpBindings && endpoint in config.endpointMcpBindings) {
+      delete config.endpointMcpBindings[endpoint];
+    }
+
     this.saveConfig(config);
+  }
+
+  /**
+   * 更新接入点与 MCP 服务的绑定关系
+   *
+   * @param endpoint - 接入点 URL
+   * @param serviceNames - 允许使用的服务名列表：
+   *   - null 表示使用所有服务（向后兼容）
+   *   - 空数组表示不使用任何服务
+   *   - 非空数组表示仅使用列出的服务
+   */
+  public updateEndpointMcpBinding(
+    endpoint: string,
+    serviceNames: string[] | null
+  ): void {
+    if (!endpoint || typeof endpoint !== "string") {
+      throw new Error("接入点 URL 必须是非空字符串");
+    }
+
+    if (serviceNames !== null && !Array.isArray(serviceNames)) {
+      throw new Error("serviceNames 必须是数组或 null");
+    }
+
+    const config = this.getMutableConfig();
+
+    // 初始化 endpointMcpBindings（如果尚未存在）
+    if (!config.endpointMcpBindings) {
+      config.endpointMcpBindings = {};
+    }
+
+    // null 表示使用所有服务，等价于删除绑定配置
+    if (serviceNames === null) {
+      delete config.endpointMcpBindings[endpoint];
+    } else {
+      config.endpointMcpBindings[endpoint] = serviceNames;
+    }
+
+    this.saveConfig(config);
+
+    // 发射配置更新事件
+    this.emitEvent("config:updated", {
+      type: "endpoint_mcp_binding",
+      endpoint,
+      timestamp: new Date(),
+    });
+  }
+
+  /**
+   * 移除接入点的 MCP 服务绑定关系
+   *
+   * 移除后，该接入点将使用所有可用的 MCP 服务（向后兼容行为）
+   *
+   * @param endpoint - 接入点 URL
+   */
+  public removeEndpointMcpBinding(endpoint: string): void {
+    if (!endpoint || typeof endpoint !== "string") {
+      throw new Error("接入点 URL 必须是非空字符串");
+    }
+
+    const config = this.getMutableConfig();
+
+    if (config.endpointMcpBindings && endpoint in config.endpointMcpBindings) {
+      delete config.endpointMcpBindings[endpoint];
+      this.saveConfig(config);
+
+      this.emitEvent("config:updated", {
+        type: "endpoint_mcp_binding",
+        endpoint,
+        timestamp: new Date(),
+      });
+    }
+  }
+
+  /**
+   * 获取接入点的 MCP 服务绑定关系
+   *
+   * @param endpoint - 接入点 URL
+   * @returns 允许使用的服务名列表，undefined 表示未配置（使用所有服务）
+   */
+  public getEndpointMcpBinding(endpoint: string): string[] | undefined {
+    const config = this.getConfig();
+    return config.endpointMcpBindings?.[endpoint];
+  }
+
+  /**
+   * 获取所有接入点的 MCP 服务绑定关系
+   *
+   * @returns 绑定关系对象（可能为空对象，表示所有接入点都使用所有服务）
+   */
+  public getAllEndpointMcpBindings(): Record<string, string[]> {
+    const config = this.getConfig();
+    return config.endpointMcpBindings ?? {};
   }
 
   /**

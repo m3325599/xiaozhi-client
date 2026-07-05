@@ -478,4 +478,199 @@ export class EndpointHandler {
       );
     }
   }
+
+  /**
+   * 获取接入点的 MCP 服务绑定关系
+   * POST /api/endpoint/mcp-binding/get
+   *
+   * 请求体：{ endpoint: string } - 接入点 URL
+   * 返回值：{ endpoint, services } - services 为 string[] | null
+   *   - null 表示该接入点使用所有可用的 MCP 服务
+   *   - 空数组表示该接入点不使用任何 MCP 服务
+   *   - 非空数组表示该接入点仅使用列出的 MCP 服务
+   */
+  async getMcpBinding(c: Context<AppContext>): Promise<Response> {
+    const parseResult = await this.parseEndpointFromBody(
+      c,
+      "ENDPOINT_BINDING_READ_ERROR"
+    );
+    if (!parseResult.ok) {
+      return parseResult.response;
+    }
+
+    const endpoint = parseResult.endpoint;
+    this.logger.debug(`处理获取接入点 MCP 绑定请求: ${endpoint}`);
+
+    try {
+      // 检查端点是否存在
+      const endpointInstance = this.endpointManager.getEndpoint(endpoint);
+      if (!endpointInstance) {
+        return c.fail("ENDPOINT_NOT_FOUND", "端点不存在", undefined, 500);
+      }
+
+      // 从 EndpointManager 获取运行时绑定关系
+      // 未配置返回 undefined，统一转为 null 表示"使用所有服务"
+      const services =
+        this.endpointManager.getEndpointMcpBinding(endpoint) ?? null;
+
+      return c.success({
+        endpoint,
+        services,
+      });
+    } catch (error) {
+      this.logger.error("获取接入点 MCP 绑定失败:", error);
+      return c.fail(
+        "ENDPOINT_BINDING_READ_ERROR",
+        error instanceof Error ? error.message : "获取接入点 MCP 绑定失败",
+        undefined,
+        500
+      );
+    }
+  }
+
+  /**
+   * 获取所有接入点的 MCP 服务绑定关系
+   * POST /api/endpoint/mcp-binding/list
+   *
+   * 返回值：{ bindings: Record<string, string[] | null> }
+   *   - key 为接入点 URL
+   *   - value 为允许的服务名列表，null 表示使用所有服务
+   */
+  async listMcpBindings(c: Context<AppContext>): Promise<Response> {
+    this.logger.debug("处理获取所有接入点 MCP 绑定请求");
+
+    try {
+      const bindings = this.endpointManager.getAllEndpointMcpBindings();
+      return c.success({ bindings });
+    } catch (error) {
+      this.logger.error("获取所有接入点 MCP 绑定失败:", error);
+      return c.fail(
+        "ENDPOINT_BINDING_READ_ERROR",
+        error instanceof Error ? error.message : "获取所有接入点 MCP 绑定失败",
+        undefined,
+        500
+      );
+    }
+  }
+
+  /**
+   * 更新接入点的 MCP 服务绑定关系
+   * POST /api/endpoint/mcp-binding/update
+   *
+   * 请求体：
+   *   { endpoint: string, services: string[] | null }
+   *   - services 为 null 表示使用所有服务（清除绑定）
+   *   - services 为空数组表示不使用任何服务
+   *   - services 为非空数组表示仅使用列出的服务
+   *
+   * 流程：
+   *   1. 验证参数
+   *   2. 更新 EndpointManager（会触发该端点的重连以同步新工具列表）
+   *   3. 持久化到配置文件
+   */
+  async updateMcpBinding(c: Context<AppContext>): Promise<Response> {
+    let body: { endpoint: string; services: string[] | null };
+    try {
+      body = await c.req.json();
+    } catch (error) {
+      this.logger.error("JSON 解析失败:", error);
+      return c.fail(
+        "ENDPOINT_BINDING_UPDATE_ERROR",
+        "JSON 解析失败",
+        error instanceof Error ? error.message : undefined,
+        500
+      );
+    }
+
+    const { endpoint, services } = body;
+
+    // 验证 endpoint 参数
+    if (!endpoint || typeof endpoint !== "string") {
+      return c.fail("INVALID_ENDPOINT", "端点参数无效", undefined, 500);
+    }
+
+    // 验证 services 参数：必须是数组或 null
+    if (services !== null && !Array.isArray(services)) {
+      return c.fail(
+        "INVALID_SERVICES",
+        "services 参数无效，必须是数组或 null",
+        undefined,
+        500
+      );
+    }
+
+    // 验证 services 数组元素必须都是字符串
+    if (Array.isArray(services)) {
+      for (const svc of services) {
+        if (typeof svc !== "string" || !svc) {
+          return c.fail(
+            "INVALID_SERVICES",
+            "services 数组中的每个元素必须是非空字符串",
+            undefined,
+            500
+          );
+        }
+      }
+    }
+
+    this.logger.info(
+      `处理更新接入点 MCP 绑定请求: ${endpoint}, 服务数: ${
+        services === null ? "null（全部）" : services.length
+      }`
+    );
+
+    try {
+      // 检查端点是否存在
+      const endpointInstance = this.endpointManager.getEndpoint(endpoint);
+      if (!endpointInstance) {
+        return c.fail("ENDPOINT_NOT_FOUND", "端点不存在", undefined, 500);
+      }
+
+      // 记录更新前的连接状态，用于事件通知
+      const wasConnected = endpointInstance.isConnected();
+
+      // 1. 更新 EndpointManager（会触发该端点的重连以同步新工具列表）
+      await this.endpointManager.updateEndpointMcpBinding(endpoint, services);
+
+      // 2. 持久化到配置文件
+      try {
+        this.configManager.updateEndpointMcpBinding(endpoint, services);
+        this.logger.debug(`端点 MCP 绑定已持久化: ${endpoint}`);
+      } catch (configError) {
+        this.logger.error(`持久化端点 MCP 绑定失败: ${endpoint}`, configError);
+        // 配置持久化失败不影响运行时，只记录错误
+        // 这里不回滚运行时状态，因为运行时已经更新成功
+        // 用户可以重试持久化操作
+      }
+
+      // 发送事件通知
+      this.eventBus.emitEvent("endpoint:status:changed", {
+        endpoint,
+        connected: wasConnected,
+        operation: "mcp_binding_update",
+        success: true,
+        message: "接入点 MCP 绑定更新成功",
+        timestamp: Date.now(),
+        source: "http-api",
+      });
+
+      this.logger.info(`接入点 MCP 绑定更新成功: ${endpoint}`);
+
+      return c.success(
+        {
+          endpoint,
+          services,
+        },
+        "接入点 MCP 绑定更新成功"
+      );
+    } catch (error) {
+      this.logger.error("更新接入点 MCP 绑定失败:", error);
+      return c.fail(
+        "ENDPOINT_BINDING_UPDATE_ERROR",
+        error instanceof Error ? error.message : "更新接入点 MCP 绑定失败",
+        undefined,
+        500
+      );
+    }
+  }
 }

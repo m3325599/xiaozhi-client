@@ -16,7 +16,10 @@ type EndpointHandlerMethod =
   | "connectEndpoint"
   | "disconnectEndpoint"
   | "addEndpoint"
-  | "removeEndpoint";
+  | "removeEndpoint"
+  | "getMcpBinding"
+  | "listMcpBindings"
+  | "updateMcpBinding";
 
 /**
  * 端点处理器包装函数
@@ -85,5 +88,24 @@ export const endpointRoutes: RouteDefinition[] = [
     path: "/api/endpoint/remove",
     handler: (c: Context<AppContext>) =>
       withEndpointHandler(c, "removeEndpoint"),
+  },
+  // 接入点与 MCP 服务绑定关系管理
+  {
+    method: "POST",
+    path: "/api/endpoint/mcp-binding/get",
+    handler: (c: Context<AppContext>) =>
+      withEndpointHandler(c, "getMcpBinding"),
+  },
+  {
+    method: "POST",
+    path: "/api/endpoint/mcp-binding/list",
+    handler: (c: Context<AppContext>) =>
+      withEndpointHandler(c, "listMcpBindings"),
+  },
+  {
+    method: "POST",
+    path: "/api/endpoint/mcp-binding/update",
+    handler: (c: Context<AppContext>) =>
+      withEndpointHandler(c, "updateMcpBinding"),
   },
 ];

@@ -22,6 +22,7 @@
 import { EventEmitter } from "node:events";
 import type { Endpoint } from "./endpoint.js";
 import { Endpoint as EndpointClass } from "./endpoint.js";
+import { FilteredSharedMCPAdapter } from "./filtered-shared-mcp-adapter.js";
 import { SharedMCPAdapter } from "./shared-mcp-adapter.js";
 import type {
   EndpointManagerConfig,
@@ -58,6 +59,8 @@ export class EndpointManager extends EventEmitter {
   private mcpManager: IMCPServiceManager | null = null;
   private sharedMCPAdapter: SharedMCPAdapter | null = null;
   private mcpEventListeners: Array<(...args: unknown[]) => void> = [];
+  /** 接入点与 MCP 服务的绑定关系：key 为接入点 URL，value 为允许的服务名列表 */
+  private endpointMcpBindings: Map<string, string[] | null> = new Map();
 
   /**
    * 构造函数
@@ -75,14 +78,25 @@ export class EndpointManager extends EventEmitter {
    * 注意：MCPManager 的生命周期由外部管理，EndpointManager 不负责连接和断开
    *
    * @param mcpManager - 外部创建并已连接的 MCPManager 实例
+   * @param endpointMcpBindings - 可选的接入点与 MCP 服务绑定关系
    */
-  setMcpManager(mcpManager: IMCPServiceManager): void {
+  setMcpManager(
+    mcpManager: IMCPServiceManager,
+    endpointMcpBindings?: Record<string, string[]>
+  ): void {
     if (this.sharedMCPAdapter) {
       throw new Error("MCPManager 已经设置，不能重复设置");
     }
 
     this.mcpManager = mcpManager;
     this.sharedMCPAdapter = new SharedMCPAdapter(mcpManager);
+
+    // 加载接入点与 MCP 服务的绑定关系
+    if (endpointMcpBindings) {
+      for (const [url, services] of Object.entries(endpointMcpBindings)) {
+        this.endpointMcpBindings.set(url, services);
+      }
+    }
 
     // 监听 MCP 服务连接事件（如果支持 EventEmitter）
     if ("on" in mcpManager && typeof mcpManager.on === "function") {
@@ -113,6 +127,11 @@ export class EndpointManager extends EventEmitter {
   /**
    * 添加 Endpoint（支持 URL 字符串或 Endpoint 实例）
    *
+   * 当传入 URL 字符串时，会根据 endpointMcpBindings 为该端点创建带过滤的适配器：
+   * - 端点在绑定配置中且有非空服务列表 → 创建 FilteredSharedMCPAdapter
+   * - 端点在绑定配置中但服务列表为空数组 → 创建 FilteredSharedMCPAdapter（过滤掉所有服务）
+   * - 端点不在绑定配置中 → 使用共享适配器（不过滤，使用所有服务）
+   *
    * @param endpoint - Endpoint URL 字符串或 Endpoint 实例
    */
   addEndpoint(endpoint: string | Endpoint): void {
@@ -124,9 +143,12 @@ export class EndpointManager extends EventEmitter {
         );
       }
 
+      // 根据绑定关系创建适配器
+      const adapter = this.createAdapterForEndpoint(endpoint);
+
       const endpointInstance = new EndpointClass(
         endpoint,
-        this.sharedMCPAdapter,
+        adapter,
         this.config?.defaultReconnectDelay
       );
 
@@ -144,6 +166,30 @@ export class EndpointManager extends EventEmitter {
     }
 
     this.addEndpointInternal(endpoint);
+  }
+
+  /**
+   * 为指定端点创建适配器
+   *
+   * 根据绑定关系决定是否创建 FilteredSharedMCPAdapter：
+   * - 端点在 endpointMcpBindings 中 → 创建 FilteredSharedMCPAdapter
+   * - 端点不在 endpointMcpBindings 中 → 返回共享适配器（不过滤）
+   *
+   * @param endpointUrl - 端点 URL
+   * @returns 适配器实例
+   */
+  private createAdapterForEndpoint(endpointUrl: string): IMCPServiceManager {
+    // 端点不在绑定配置中，使用共享适配器（不过滤）
+    if (!this.endpointMcpBindings.has(endpointUrl)) {
+      return this.sharedMCPAdapter!;
+    }
+
+    // 端点在绑定配置中，创建带过滤的适配器
+    const allowedServices = this.endpointMcpBindings.get(endpointUrl);
+    return new FilteredSharedMCPAdapter(
+      this.sharedMCPAdapter!,
+      allowedServices
+    );
   }
 
   /**
@@ -543,5 +589,171 @@ export class EndpointManager extends EventEmitter {
     status.lastError = undefined;
 
     console.info(`[EndpointManager] 端点重连成功: ${sliceEndpoint(url)}`);
+  }
+
+  // ==================== 接入点与 MCP 服务绑定 ====================
+
+  /**
+   * 重连绑定关系中包含指定 MCP 服务的接入点
+   *
+   * 用于 MCP 服务变更时，只重连使用了该服务的接入点。
+   * 未配置绑定关系的接入点（使用所有服务）也会被重连，因为它们可能使用该服务。
+   *
+   * @param serviceName - MCP 服务名
+   */
+  async reconnectEndpointsForService(serviceName: string): Promise<void> {
+    const endpointsToReconnect: string[] = [];
+
+    for (const [url, allowedServices] of this.endpointMcpBindings.entries()) {
+      // allowedServices 为 null 表示该端点使用所有服务（向后兼容），需要重连
+      // allowedServices 包含 serviceName 的端点也需要重连
+      if (allowedServices === null || allowedServices.includes(serviceName)) {
+        endpointsToReconnect.push(url);
+      }
+    }
+
+    // 没有配置任何绑定的端点也需要重连（它们使用所有服务）
+    for (const url of this.endpoints.keys()) {
+      if (!this.endpointMcpBindings.has(url)) {
+        endpointsToReconnect.push(url);
+      }
+    }
+
+    // 去重
+    const uniqueUrls = Array.from(new Set(endpointsToReconnect));
+
+    if (uniqueUrls.length === 0) {
+      return;
+    }
+
+    console.info(
+      `[EndpointManager] MCP 服务 ${serviceName} 变更，重连 ${uniqueUrls.length} 个受影响的接入点`
+    );
+
+    // 并行重连所有受影响的端点（reconnectEndpoint 抛异常时由 allSettled 捕获）
+    await Promise.allSettled(
+      uniqueUrls.map(async (url) => {
+        try {
+          await this.reconnectEndpoint(url);
+        } catch (error) {
+          console.error(
+            `[EndpointManager] 接入点 ${sliceEndpoint(url)} 重连失败:`,
+            error
+          );
+          const status = this.connectionStates.get(url);
+          if (status) {
+            status.connected = false;
+            status.lastError =
+              error instanceof Error ? error.message : String(error);
+          }
+        }
+      })
+    );
+  }
+
+  /**
+   * 更新接入点与 MCP 服务的绑定关系
+   *
+   * 更新后需要重连该接入点以同步工具列表给小智服务端。
+   *
+   * @param endpointUrl - 接入点 URL
+   * @param serviceNames - 允许的 MCP 服务名列表，null 表示使用所有服务
+   */
+  async updateEndpointMcpBinding(
+    endpointUrl: string,
+    serviceNames: string[] | null
+  ): Promise<void> {
+    this.endpointMcpBindings.set(endpointUrl, serviceNames);
+
+    // 重连该端点以同步新的工具列表
+    const endpoint = this.endpoints.get(endpointUrl);
+    if (endpoint) {
+      // 需要重建适配器，因为绑定关系变了
+      // 先断开旧连接
+      try {
+        await endpoint.disconnect();
+      } catch (error) {
+        console.debug("[EndpointManager] 断开旧连接时出错（已忽略）:", error);
+      }
+
+      // 移除旧端点
+      this.endpoints.delete(endpointUrl);
+      this.connectionStates.delete(endpointUrl);
+
+      // 重新添加端点（会使用新的绑定关系创建适配器）
+      this.addEndpoint(endpointUrl);
+
+      // 重新连接
+      await this.connectEndpoint(endpointUrl);
+    }
+  }
+
+  /**
+   * 批量更新接入点与 MCP 服务的绑定关系
+   *
+   * @param bindings - 绑定关系对象
+   */
+  async updateEndpointMcpBindings(
+    bindings: Record<string, string[] | null>
+  ): Promise<void> {
+    const affectedUrls = new Set<string>();
+
+    for (const [url, services] of Object.entries(bindings)) {
+      this.endpointMcpBindings.set(url, services);
+      affectedUrls.add(url);
+    }
+
+    // 重连所有受影响的端点
+    // 由于上一轮循环已确保写入 endpointMcpBindings，此处使用 ?? null 兜底以满足类型要求
+    await Promise.allSettled(
+      Array.from(affectedUrls).map((url) =>
+        this.updateEndpointMcpBinding(
+          url,
+          this.endpointMcpBindings.get(url) ?? null
+        )
+      )
+    );
+  }
+
+  /**
+   * 获取接入点的绑定关系
+   *
+   * @param endpointUrl - 接入点 URL
+   * @returns 允许的服务名列表，null 表示使用所有服务，undefined 表示未配置
+   */
+  getEndpointMcpBinding(endpointUrl: string): string[] | null | undefined {
+    return this.endpointMcpBindings.get(endpointUrl);
+  }
+
+  /**
+   * 获取所有接入点的绑定关系
+   *
+   * @returns 绑定关系对象
+   */
+  getAllEndpointMcpBindings(): Record<string, string[] | null> {
+    const result: Record<string, string[] | null> = {};
+    for (const [url, services] of this.endpointMcpBindings.entries()) {
+      result[url] = services;
+    }
+    return result;
+  }
+
+  /**
+   * 连接指定端点
+   *
+   * @param endpointUrl - 接入点 URL
+   */
+  async connectEndpoint(endpointUrl: string): Promise<void> {
+    const endpoint = this.endpoints.get(endpointUrl);
+    if (!endpoint) {
+      throw new Error(`接入点 ${sliceEndpoint(endpointUrl)} 不存在`);
+    }
+
+    const status = this.connectionStates.get(endpointUrl);
+    if (!status) {
+      throw new Error(`端点状态不存在: ${sliceEndpoint(endpointUrl)}`);
+    }
+
+    await this.connectSingleEndpoint(endpointUrl, endpoint);
   }
 }

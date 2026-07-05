@@ -77,6 +77,24 @@ export interface AppConfig {
   mcpEndpoint: string | string[];
   mcpServers: Record<string, MCPServerConfig>;
   mcpServerConfig?: Record<string, MCPServerToolsConfig>;
+  /**
+   * 接入点与 MCP 服务的绑定关系
+   *
+   * key 为接入点 URL，value 为该接入点允许使用的 MCP 服务名列表。
+   * 未在此配置中的接入点将使用所有已配置的 MCP 服务（向后兼容）。
+   * 空数组表示该接入点不使用任何 MCP 服务。
+   *
+   * @example
+   * ```json
+   * {
+   *   "endpointMcpBindings": {
+   *     "wss://api.xiaozhi.me/mcp/?token=abc": ["calculator", "datetime"],
+   *     "wss://api.xiaozhi.me/mcp/?token=xyz": ["search"]
+   *   }
+   * }
+   * ```
+   */
+  endpointMcpBindings?: Record<string, string[]>;
   connection?: ConnectionConfig;
   modelscope?: ModelScopeConfig;
   webUI?: WebUIConfig;

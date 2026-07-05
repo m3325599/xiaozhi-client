@@ -38,7 +38,13 @@ export interface EventBusEvents {
   "endpoint:status:changed": {
     endpoint: string;
     connected: boolean;
-    operation: "connect" | "disconnect" | "reconnect" | "add" | "remove";
+    operation:
+      | "connect"
+      | "disconnect"
+      | "reconnect"
+      | "add"
+      | "remove"
+      | "mcp_binding_update";
     success: boolean;
     message?: string;
     timestamp: number;

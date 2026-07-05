@@ -27,6 +27,10 @@ vi.mock("../../../config/index.js", () => ({
     getMcpEndpoints: vi.fn(),
     addMcpEndpoint: vi.fn(),
     removeMcpEndpoint: vi.fn(),
+    updateEndpointMcpBinding: vi.fn(),
+    removeEndpointMcpBinding: vi.fn(),
+    getEndpointMcpBinding: vi.fn(),
+    getAllEndpointMcpBindings: vi.fn().mockReturnValue({}),
     getConfig: vi.fn(),
     // 新增的事件回调支持
     eventCallbacks: new Map(),
@@ -46,6 +50,10 @@ const mockConnectionManager = {
   removeEndpoint: vi.fn(),
   connect: vi.fn().mockResolvedValue(undefined),
   disconnect: vi.fn().mockResolvedValue(undefined),
+  // 接入点与 MCP 服务绑定关系
+  getEndpointMcpBinding: vi.fn(),
+  getAllEndpointMcpBindings: vi.fn().mockReturnValue({}),
+  updateEndpointMcpBinding: vi.fn().mockResolvedValue(undefined),
 };
 
 // Mock endpoint instance
@@ -82,6 +90,10 @@ describe("EndpointHandler", () => {
       getMcpEndpoints: vi.fn(),
       addMcpEndpoint: vi.fn(),
       removeMcpEndpoint: vi.fn(),
+      updateEndpointMcpBinding: vi.fn(),
+      removeEndpointMcpBinding: vi.fn(),
+      getEndpointMcpBinding: vi.fn(),
+      getAllEndpointMcpBindings: vi.fn().mockReturnValue({}),
       getConfig: vi.fn(),
       eventCallbacks: new Map(),
       on: vi.fn(),
@@ -984,6 +996,238 @@ describe("EndpointHandler", () => {
       const responseData = await response.json();
       expect(responseData.error.code).toBe("ENDPOINT_CONNECT_ERROR");
       expect(responseData.error.message).toBe("连接超时");
+    });
+  });
+
+  describe("getMcpBinding", () => {
+    it("应该成功获取接入点的 MCP 绑定关系", async () => {
+      // Arrange
+      const endpoint = "ws://localhost:3000";
+      mockContext.req.json.mockResolvedValue({ endpoint });
+      const mockEndpointInstance = createMockEndpointInstance(true);
+      mockConnectionManager.getEndpoint.mockReturnValue(mockEndpointInstance);
+      mockConnectionManager.getEndpointMcpBinding.mockReturnValue([
+        "service1",
+        "service2",
+      ]);
+
+      // Act
+      const response = await handler.getMcpBinding(mockContext);
+
+      // Assert
+      expect(response.status).toBe(200);
+      const responseData = await response.json();
+      expect(responseData.success).toBe(true);
+      expect(responseData.data.endpoint).toBe(endpoint);
+      expect(responseData.data.services).toEqual(["service1", "service2"]);
+    });
+
+    it("未配置绑定时应返回 null 表示使用所有服务", async () => {
+      // Arrange
+      const endpoint = "ws://localhost:3000";
+      mockContext.req.json.mockResolvedValue({ endpoint });
+      const mockEndpointInstance = createMockEndpointInstance(true);
+      mockConnectionManager.getEndpoint.mockReturnValue(mockEndpointInstance);
+      mockConnectionManager.getEndpointMcpBinding.mockReturnValue(undefined);
+
+      // Act
+      const response = await handler.getMcpBinding(mockContext);
+
+      // Assert
+      expect(response.status).toBe(200);
+      const responseData = await response.json();
+      expect(responseData.data.services).toBeNull();
+    });
+
+    it("端点不存在时应返回错误", async () => {
+      // Arrange
+      const endpoint = "ws://localhost:3000";
+      mockContext.req.json.mockResolvedValue({ endpoint });
+      mockConnectionManager.getEndpoint.mockReturnValue(undefined);
+
+      // Act
+      const response = await handler.getMcpBinding(mockContext);
+
+      // Assert
+      expect(response.status).toBe(500);
+      const responseData = await response.json();
+      expect(responseData.error.code).toBe("ENDPOINT_NOT_FOUND");
+    });
+  });
+
+  describe("listMcpBindings", () => {
+    it("应该成功获取所有接入点的 MCP 绑定关系", async () => {
+      // Arrange
+      const bindings = {
+        "ws://ep1": ["service1"],
+        "ws://ep2": null,
+      };
+      mockConnectionManager.getAllEndpointMcpBindings.mockReturnValue(bindings);
+
+      // Act
+      const response = await handler.listMcpBindings(mockContext);
+
+      // Assert
+      expect(response.status).toBe(200);
+      const responseData = await response.json();
+      expect(responseData.success).toBe(true);
+      expect(responseData.data.bindings).toEqual(bindings);
+    });
+
+    it("无绑定时应返回空对象", async () => {
+      // Arrange
+      mockConnectionManager.getAllEndpointMcpBindings.mockReturnValue({});
+
+      // Act
+      const response = await handler.listMcpBindings(mockContext);
+
+      // Assert
+      expect(response.status).toBe(200);
+      const responseData = await response.json();
+      expect(responseData.data.bindings).toEqual({});
+    });
+  });
+
+  describe("updateMcpBinding", () => {
+    it("应该成功更新接入点的 MCP 绑定关系（指定服务列表）", async () => {
+      // Arrange
+      const endpoint = "ws://localhost:3000";
+      const services = ["service1", "service2"];
+      mockContext.req.json.mockResolvedValue({ endpoint, services });
+      const mockEndpointInstance = createMockEndpointInstance(true);
+      mockConnectionManager.getEndpoint.mockReturnValue(mockEndpointInstance);
+      mockConnectionManager.updateEndpointMcpBinding.mockResolvedValue(
+        undefined
+      );
+
+      // Act
+      const response = await handler.updateMcpBinding(mockContext);
+
+      // Assert
+      expect(response.status).toBe(200);
+      const responseData = await response.json();
+      expect(responseData.success).toBe(true);
+      expect(responseData.data.endpoint).toBe(endpoint);
+      expect(responseData.data.services).toEqual(services);
+      // 验证调用了 EndpointManager 的更新方法
+      expect(
+        mockConnectionManager.updateEndpointMcpBinding
+      ).toHaveBeenCalledWith(endpoint, services);
+    });
+
+    it("应该成功更新接入点的 MCP 绑定关系为 null（使用所有服务）", async () => {
+      // Arrange
+      const endpoint = "ws://localhost:3000";
+      mockContext.req.json.mockResolvedValue({ endpoint, services: null });
+      const mockEndpointInstance = createMockEndpointInstance(true);
+      mockConnectionManager.getEndpoint.mockReturnValue(mockEndpointInstance);
+
+      // Act
+      const response = await handler.updateMcpBinding(mockContext);
+
+      // Assert
+      expect(response.status).toBe(200);
+      const responseData = await response.json();
+      expect(responseData.data.services).toBeNull();
+      expect(
+        mockConnectionManager.updateEndpointMcpBinding
+      ).toHaveBeenCalledWith(endpoint, null);
+    });
+
+    it("应该成功更新接入点的 MCP 绑定关系为空数组（不使用任何服务）", async () => {
+      // Arrange
+      const endpoint = "ws://localhost:3000";
+      mockContext.req.json.mockResolvedValue({ endpoint, services: [] });
+      const mockEndpointInstance = createMockEndpointInstance(true);
+      mockConnectionManager.getEndpoint.mockReturnValue(mockEndpointInstance);
+
+      // Act
+      const response = await handler.updateMcpBinding(mockContext);
+
+      // Assert
+      expect(response.status).toBe(200);
+      const responseData = await response.json();
+      expect(responseData.data.services).toEqual([]);
+    });
+
+    it("缺少 endpoint 参数时应返回错误", async () => {
+      // Arrange
+      mockContext.req.json.mockResolvedValue({ services: ["service1"] });
+
+      // Act
+      const response = await handler.updateMcpBinding(mockContext);
+
+      // Assert
+      expect(response.status).toBe(500);
+      const responseData = await response.json();
+      expect(responseData.error.code).toBe("INVALID_ENDPOINT");
+    });
+
+    it("services 参数类型不正确时应返回错误", async () => {
+      // Arrange
+      mockContext.req.json.mockResolvedValue({
+        endpoint: "ws://localhost:3000",
+        services: "invalid",
+      });
+
+      // Act
+      const response = await handler.updateMcpBinding(mockContext);
+
+      // Assert
+      expect(response.status).toBe(500);
+      const responseData = await response.json();
+      expect(responseData.error.code).toBe("INVALID_SERVICES");
+    });
+
+    it("services 数组包含非字符串元素时应返回错误", async () => {
+      // Arrange
+      mockContext.req.json.mockResolvedValue({
+        endpoint: "ws://localhost:3000",
+        services: ["valid", 123, ""],
+      });
+
+      // Act
+      const response = await handler.updateMcpBinding(mockContext);
+
+      // Assert
+      expect(response.status).toBe(500);
+      const responseData = await response.json();
+      expect(responseData.error.code).toBe("INVALID_SERVICES");
+    });
+
+    it("端点不存在时应返回错误", async () => {
+      // Arrange
+      const endpoint = "ws://localhost:3000";
+      mockContext.req.json.mockResolvedValue({ endpoint, services: null });
+      mockConnectionManager.getEndpoint.mockReturnValue(undefined);
+
+      // Act
+      const response = await handler.updateMcpBinding(mockContext);
+
+      // Assert
+      expect(response.status).toBe(500);
+      const responseData = await response.json();
+      expect(responseData.error.code).toBe("ENDPOINT_NOT_FOUND");
+    });
+
+    it("EndpointManager 更新失败时应返回错误", async () => {
+      // Arrange
+      const endpoint = "ws://localhost:3000";
+      mockContext.req.json.mockResolvedValue({ endpoint, services: null });
+      const mockEndpointInstance = createMockEndpointInstance(true);
+      mockConnectionManager.getEndpoint.mockReturnValue(mockEndpointInstance);
+      mockConnectionManager.updateEndpointMcpBinding.mockRejectedValue(
+        new Error("重连失败")
+      );
+
+      // Act
+      const response = await handler.updateMcpBinding(mockContext);
+
+      // Assert
+      expect(response.status).toBe(500);
+      const responseData = await response.json();
+      expect(responseData.error.code).toBe("ENDPOINT_BINDING_UPDATE_ERROR");
+      expect(responseData.error.message).toBe("重连失败");
     });
   });
 });

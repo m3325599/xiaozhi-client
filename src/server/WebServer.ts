@@ -260,7 +260,10 @@ export class WebServer {
       }));
 
       // 6. 初始化小智接入点连接
-      await this.initializeXiaozhiConnection(config.mcpEndpoint);
+      await this.initializeXiaozhiConnection(
+        config.mcpEndpoint,
+        config.endpointMcpBindings
+      );
 
       this.logger.debug("所有连接初始化完成");
     } catch (error) {
@@ -289,6 +292,7 @@ export class WebServer {
     mcpEndpoint: string | string[];
     mcpServers: Record<string, MCPServerConfig>;
     webUIPort: number;
+    endpointMcpBindings?: Record<string, string[]>;
   }> {
     if (!configManager.configExists()) {
       throw new Error("配置文件不存在，请先运行 'xiaozhi init' 初始化配置");
@@ -304,6 +308,7 @@ export class WebServer {
       mcpEndpoint: config.mcpEndpoint,
       mcpServers: config.mcpServers,
       webUIPort: config.webUI?.port ?? HTTP_SERVER_CONFIG.DEFAULT_PORT,
+      endpointMcpBindings: config.endpointMcpBindings,
     };
   }
 
@@ -329,9 +334,13 @@ export class WebServer {
 
   /**
    * 初始化小智接入点连接（使用新 API）
+   *
+   * @param mcpEndpoint - 接入点 URL（字符串或数组）
+   * @param endpointMcpBindings - 接入点与 MCP 服务的绑定关系
    */
   private async initializeXiaozhiConnection(
-    mcpEndpoint: string | string[]
+    mcpEndpoint: string | string[],
+    endpointMcpBindings?: Record<string, string[]>
   ): Promise<void> {
     // 处理多端点配置
     const endpoints = Array.isArray(mcpEndpoint) ? mcpEndpoint : [mcpEndpoint];
@@ -350,8 +359,11 @@ export class WebServer {
         this.endpointManager = new EndpointManager({
           defaultReconnectDelay: 2000,
         });
-        // ✅ 传入 mcpServiceManager 实例
-        this.endpointManager.setMcpManager(this.mcpServiceManager!);
+        // 传入 mcpServiceManager 实例和接入点绑定关系
+        this.endpointManager.setMcpManager(
+          this.mcpServiceManager!,
+          endpointMcpBindings
+        );
         this.logger.debug("✅ 新建连接管理器实例");
       }
 
@@ -741,10 +753,10 @@ export class WebServer {
           return;
         }
 
-        this.logger.info(`开始重连 ${connectedEndpointCount} 个接入点...`);
-
-        // 重连所有端点
-        await this.endpointManager.reconnect();
+        // 只重连受影响的接入点（绑定了该服务或未配置绑定的接入点）
+        await this.endpointManager.reconnectEndpointsForService(
+          eventData.serverName
+        );
 
         this.logger.info("接入点重连成功，新服务工具已同步");
 
@@ -858,10 +870,10 @@ export class WebServer {
           return;
         }
 
-        this.logger.info(`开始重连 ${connectedEndpointCount} 个接入点...`);
-
-        // 重连所有端点
-        await this.endpointManager.reconnect();
+        // 只重连受影响的接入点（绑定了该服务或未配置绑定的接入点）
+        await this.endpointManager.reconnectEndpointsForService(
+          eventData.serverName
+        );
 
         this.logger.info("接入点重连成功，已删除服务的工具已同步");
 
@@ -961,7 +973,8 @@ export class WebServer {
 
         try {
           if (this.mcpServiceManager) {
-            await this.mcpServiceManager.stopAllServices();
+            // 调用 cleanup() 而非 stopAllServices()，确保 EventBus 监听器被移除，避免内存泄漏
+            await this.mcpServiceManager.cleanup();
             this.mcpServiceManager = null;
             this.logger.debug("MCPServiceManager 已清理");
           }
