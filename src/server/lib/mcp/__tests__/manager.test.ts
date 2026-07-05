@@ -813,3 +813,269 @@ describe("MCPServiceManager - Logger 注入功能", () => {
     });
   });
 });
+
+describe("MCPServiceManager - 运行时自动重连", () => {
+  let serviceManager: MCPServiceManager;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    serviceManager = new MCPServiceManager();
+    // 避免 refreshToolsCache 和 refreshCustomMCPHandler 的副作用干扰重连测试
+    vi.spyOn(serviceManager as any, "refreshToolsCache").mockResolvedValue(
+      undefined
+    );
+    vi.spyOn(
+      serviceManager as any,
+      "refreshCustomMCPHandlerPublic"
+    ).mockResolvedValue(undefined);
+  });
+
+  afterEach(async () => {
+    // 清理重试定时器和事件监听器，避免泄漏到其他测试
+    (serviceManager as any).stopAllServiceRetries();
+    await serviceManager.cleanup();
+    vi.restoreAllMocks();
+  });
+
+  /**
+   * 创建 mock MCPService 实例
+   */
+  function createMockService(connected = false) {
+    return {
+      isConnected: vi.fn().mockReturnValue(connected),
+      connect: vi.fn().mockResolvedValue(undefined),
+      disconnect: vi.fn().mockResolvedValue(undefined),
+      getTools: vi.fn().mockReturnValue([]),
+      getStatus: vi.fn().mockReturnValue({ connected, toolCount: 0 }),
+      callTool: vi.fn(),
+      getConfig: vi.fn().mockReturnValue({}),
+    };
+  }
+
+  describe("handleServiceDisconnected", () => {
+    it("异常断开时应安排自动重连", async () => {
+      const mockService = createMockService(false);
+      (serviceManager as any).services.set("test-service", mockService);
+
+      await (serviceManager as any).handleServiceDisconnected({
+        serviceName: "test-service",
+        reason: "连接被远端关闭",
+        disconnectionTime: new Date(),
+      });
+
+      // 服务应被加入重试队列
+      expect((serviceManager as any).failedServices.has("test-service")).toBe(
+        true
+      );
+      expect((serviceManager as any).retryTimers.has("test-service")).toBe(
+        true
+      );
+      // 旧实例应被移除
+      expect((serviceManager as any).services.has("test-service")).toBe(false);
+    });
+
+    it("手动断开时不应安排自动重连", async () => {
+      const mockService = createMockService(false);
+      (serviceManager as any).services.set("test-service", mockService);
+
+      await (serviceManager as any).handleServiceDisconnected({
+        serviceName: "test-service",
+        reason: "手动断开",
+        disconnectionTime: new Date(),
+      });
+
+      // 不应加入重试队列
+      expect((serviceManager as any).failedServices.has("test-service")).toBe(
+        false
+      );
+      expect((serviceManager as any).retryTimers.has("test-service")).toBe(
+        false
+      );
+      // service 实例仍保留（scheduleRuntimeReconnect 未被调用）
+      expect((serviceManager as any).services.has("test-service")).toBe(true);
+    });
+  });
+
+  describe("handleServiceConnectionFailed", () => {
+    it("运行时连接失败（service 实例存在）应安排自动重连", async () => {
+      const mockService = createMockService(false);
+      (serviceManager as any).services.set("test-service", mockService);
+
+      await (serviceManager as any).handleServiceConnectionFailed({
+        serviceName: "test-service",
+        error: new Error("连接被拒绝"),
+        attempt: 1,
+      });
+
+      expect((serviceManager as any).failedServices.has("test-service")).toBe(
+        true
+      );
+      expect((serviceManager as any).retryTimers.has("test-service")).toBe(
+        true
+      );
+      expect((serviceManager as any).services.has("test-service")).toBe(false);
+    });
+
+    it("初始连接失败（service 实例不存在）不应安排重连", async () => {
+      // service 不在 services Map 中（模拟 startService catch 块已删除的情况）
+
+      await (serviceManager as any).handleServiceConnectionFailed({
+        serviceName: "test-service",
+        error: new Error("初始连接失败"),
+        attempt: 0,
+      });
+
+      expect((serviceManager as any).failedServices.has("test-service")).toBe(
+        false
+      );
+      expect((serviceManager as any).retryTimers.has("test-service")).toBe(
+        false
+      );
+    });
+
+    it("已在重试队列中时不重复安排", async () => {
+      const mockService = createMockService(false);
+      (serviceManager as any).services.set("test-service", mockService);
+      // 先标记为已在重试队列
+      (serviceManager as any).failedServices.add("test-service");
+
+      await (serviceManager as any).handleServiceConnectionFailed({
+        serviceName: "test-service",
+        error: new Error("再次失败"),
+        attempt: 2,
+      });
+
+      // service 实例不应被移除（scheduleRuntimeReconnect 未被调用）
+      expect((serviceManager as any).services.has("test-service")).toBe(true);
+    });
+  });
+
+  describe("scheduleRuntimeReconnect", () => {
+    it("应使用较短的初始延迟（5秒）", () => {
+      const mockService = createMockService(false);
+      (serviceManager as any).services.set("test-service", mockService);
+
+      const scheduleSpy = vi.spyOn(
+        serviceManager as any,
+        "scheduleServiceRetry"
+      );
+
+      (serviceManager as any).scheduleRuntimeReconnect("test-service");
+
+      // 初始延迟应为 5000ms（运行时重连的短延迟）
+      expect(scheduleSpy).toHaveBeenCalledWith("test-service", 5000);
+      // retryDelays 应记录初始延迟
+      expect((serviceManager as any).retryDelays.get("test-service")).toBe(
+        5000
+      );
+    });
+
+    it("已在重试队列中时不重复安排", () => {
+      (serviceManager as any).failedServices.add("test-service");
+
+      const scheduleSpy = vi.spyOn(
+        serviceManager as any,
+        "scheduleServiceRetry"
+      );
+
+      (serviceManager as any).scheduleRuntimeReconnect("test-service");
+
+      expect(scheduleSpy).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("retryFailedService 指数退避", () => {
+    beforeEach(() => {
+      vi.useFakeTimers();
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it("重连成功应清理重试状态", async () => {
+      (serviceManager as any).failedServices.add("test-service");
+      (serviceManager as any).retryDelays.set("test-service", 5000);
+
+      // mock startService 成功
+      const startSpy = vi
+        .spyOn(serviceManager as any, "startService")
+        .mockResolvedValue(undefined);
+
+      await (serviceManager as any).retryFailedService("test-service");
+
+      expect(startSpy).toHaveBeenCalledWith("test-service");
+      expect((serviceManager as any).failedServices.has("test-service")).toBe(
+        false
+      );
+      expect((serviceManager as any).retryDelays.has("test-service")).toBe(
+        false
+      );
+    });
+
+    it("重连失败应按指数退避增加延迟", async () => {
+      (serviceManager as any).failedServices.add("test-service");
+      (serviceManager as any).retryDelays.set("test-service", 5000);
+
+      // mock startService 失败
+      vi.spyOn(serviceManager as any, "startService").mockRejectedValue(
+        new Error("连接失败")
+      );
+
+      const scheduleSpy = vi.spyOn(
+        serviceManager as any,
+        "scheduleServiceRetry"
+      );
+
+      await (serviceManager as any).retryFailedService("test-service");
+
+      // 下次延迟应翻倍：5000 * 2 = 10000
+      expect(scheduleSpy).toHaveBeenCalledWith("test-service", 10000);
+      expect((serviceManager as any).retryDelays.get("test-service")).toBe(
+        10000
+      );
+    });
+
+    it("延迟不应超过最大值（5分钟）", async () => {
+      (serviceManager as any).failedServices.add("test-service");
+      // 设置接近最大值的延迟
+      (serviceManager as any).retryDelays.set("test-service", 240000);
+
+      vi.spyOn(serviceManager as any, "startService").mockRejectedValue(
+        new Error("连接失败")
+      );
+
+      const scheduleSpy = vi.spyOn(
+        serviceManager as any,
+        "scheduleServiceRetry"
+      );
+
+      await (serviceManager as any).retryFailedService("test-service");
+
+      // 240000 * 2 = 480000 > 300000，应被限制为 300000
+      expect(scheduleSpy).toHaveBeenCalledWith("test-service", 300000);
+    });
+  });
+
+  describe("stopService 应停止重试", () => {
+    it("主动停止服务时应停止自动重连", async () => {
+      const mockService = createMockService(false);
+      (serviceManager as any).services.set("test-service", mockService);
+      // 模拟已在重试队列
+      (serviceManager as any).failedServices.add("test-service");
+      (serviceManager as any).retryTimers.set(
+        "test-service",
+        setTimeout(() => {}, 10000)
+      );
+
+      await serviceManager.stopService("test-service");
+
+      expect((serviceManager as any).failedServices.has("test-service")).toBe(
+        false
+      );
+      expect((serviceManager as any).retryTimers.has("test-service")).toBe(
+        false
+      );
+    });
+  });
+});

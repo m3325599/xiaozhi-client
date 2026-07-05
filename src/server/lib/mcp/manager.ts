@@ -61,6 +61,15 @@ export class MCPServiceManager extends EventEmitter {
   private toolCallLogger: ToolCallLogger; // 工具调用记录器
   private retryTimers: Map<string, NodeJS.Timeout> = new Map(); // 重试定时器
   private failedServices: Set<string> = new Set(); // 失败的服务集合
+  private retryDelays: Map<string, number> = new Map(); // 各服务当前的重试延迟（用于指数退避）
+
+  // 重试相关常量
+  /** 启动失败时的初始重试延迟（毫秒） */
+  private readonly STARTUP_RETRY_DELAY = 30000;
+  /** 运行时断开时的初始重试延迟（毫秒） */
+  private readonly RUNTIME_RETRY_DELAY = 5000;
+  /** 最大重试延迟（毫秒，5 分钟） */
+  private readonly MAX_RETRY_DELAY = 300000;
 
   private messageHandler: MCPMessageHandler;
 
@@ -202,6 +211,9 @@ export class MCPServiceManager extends EventEmitter {
 
   /**
    * 处理MCP服务断开连接事件
+   *
+   * - 手动断开（reason === "手动断开"）：仅刷新缓存，不重连
+   * - 异常断开：刷新缓存后安排自动重连
    */
   private async handleServiceDisconnected(data: {
     serviceName: string;
@@ -223,20 +235,46 @@ export class MCPServiceManager extends EventEmitter {
     } catch (error) {
       logger.error(`服务 ${data.serviceName} 断开连接处理失败`, { error });
     }
+
+    // 手动断开不重连
+    if (data.reason === "手动断开") {
+      return;
+    }
+
+    // 异常断开，安排自动重连
+    this.scheduleRuntimeReconnect(data.serviceName);
   }
 
   /**
    * 处理MCP服务连接失败事件
+   *
+   * - 初始连接失败（service 实例不存在）：由 startAllServices 安排重试，这里不重复
+   * - 运行时重连失败（service 实例存在但连接已断）：安排自动重连
    */
   private async handleServiceConnectionFailed(data: {
     serviceName: string;
     error: Error;
     attempt: number;
   }): Promise<void> {
+    logger.warn(
+      `[MCPManager] 服务 ${data.serviceName} 连接失败: ${data.error.message}`
+    );
+
     try {
       await this.refreshCustomMCPHandlerPublic();
     } catch (error) {
       logger.error("刷新CustomMCPHandler失败", { error });
+    }
+
+    // 已在重试队列中，不重复安排
+    if (this.failedServices.has(data.serviceName)) {
+      return;
+    }
+
+    // 运行时连接失败（service 实例存在但连接已断），安排重连
+    // 初始连接失败时 service 实例已被 startService 的 catch 块删除，不会进入此分支
+    if (this.services.has(data.serviceName)) {
+      this.scheduleRuntimeReconnect(data.serviceName);
     }
   }
 
@@ -390,6 +428,9 @@ export class MCPServiceManager extends EventEmitter {
       logger.warn(`[MCPManager] 服务 ${serviceName} 不存在或未启动`);
       return;
     }
+
+    // 停止可能挂起的自动重连，避免主动停止的服务被自动重连
+    this.stopServiceRetry(serviceName);
 
     try {
       await service.disconnect();
@@ -1482,13 +1523,42 @@ export class MCPServiceManager extends EventEmitter {
     // 记录重试安排
     logger.info(`[MCPManager] 安排 ${failedServices.length} 个失败服务的重试`);
 
-    // 初始重试延迟：30秒
-    const initialDelay = 30000;
-
     for (const serviceName of failedServices) {
       this.failedServices.add(serviceName);
-      this.scheduleServiceRetry(serviceName, initialDelay);
+      this.retryDelays.set(serviceName, this.STARTUP_RETRY_DELAY);
+      this.scheduleServiceRetry(serviceName, this.STARTUP_RETRY_DELAY);
     }
+  }
+
+  /**
+   * 安排运行时断开的服务重连
+   *
+   * 与启动失败的重试不同，运行时断开使用较短的初始延迟（5秒），
+   * 以便更快恢复服务。同样采用指数退避策略。
+   *
+   * @param serviceName 服务名称
+   */
+  private scheduleRuntimeReconnect(serviceName: string): void {
+    // 已在重试队列中，不重复安排
+    if (this.failedServices.has(serviceName)) {
+      logger.debug(
+        `[MCPManager] 服务 ${serviceName} 已在重试队列中，跳过运行时重连安排`
+      );
+      return;
+    }
+
+    logger.info(`[MCPManager] 服务 ${serviceName} 运行时断开，安排自动重连`);
+
+    // 标记为失败服务
+    this.failedServices.add(serviceName);
+
+    // 移除旧的服务实例，避免重连时 startService 调用 stopService 触发额外的 disconnected 事件
+    // 连接已断，直接删除即可，旧实例的定时器由 MCPConnection.cleanupConnection 处理
+    this.services.delete(serviceName);
+
+    // 设置初始延迟并安排重试
+    this.retryDelays.set(serviceName, this.RUNTIME_RETRY_DELAY);
+    this.scheduleServiceRetry(serviceName, this.RUNTIME_RETRY_DELAY);
   }
 
   /**
@@ -1516,6 +1586,10 @@ export class MCPServiceManager extends EventEmitter {
 
   /**
    * 重试失败的服务
+   *
+   * 使用指数退避策略：每次重试失败后延迟时间翻倍，最大不超过 MAX_RETRY_DELAY。
+   * 重试成功后清除重试状态。
+   *
    * @param serviceName 服务名称
    */
   private async retryFailedService(serviceName: string): Promise<void> {
@@ -1526,8 +1600,9 @@ export class MCPServiceManager extends EventEmitter {
     try {
       await this.startService(serviceName);
 
-      // 重试成功
+      // 重试成功，清理重试状态
       this.failedServices.delete(serviceName);
+      this.retryDelays.delete(serviceName);
       logger.info(`[MCPManager] 服务 ${serviceName} 重试启动成功`);
 
       // 重新初始化CustomMCPHandler以包含新启动的服务工具
@@ -1541,9 +1616,11 @@ export class MCPServiceManager extends EventEmitter {
         error: (error as Error).message,
       });
 
-      // 指数退避重试策略：延迟时间翻倍，最大不超过5分钟
-      const currentDelay = this.getRetryDelay(serviceName);
-      const nextDelay = Math.min(currentDelay * 2, 300000); // 最大5分钟
+      // 指数退避：延迟时间翻倍，最大不超过 MAX_RETRY_DELAY
+      const currentDelay =
+        this.retryDelays.get(serviceName) ?? this.STARTUP_RETRY_DELAY;
+      const nextDelay = Math.min(currentDelay * 2, this.MAX_RETRY_DELAY);
+      this.retryDelays.set(serviceName, nextDelay);
 
       logger.debug(
         `[MCPManager] 服务 ${serviceName} 下次重试将在 ${nextDelay}ms 后进行`
@@ -1551,20 +1628,6 @@ export class MCPServiceManager extends EventEmitter {
 
       this.scheduleServiceRetry(serviceName, nextDelay);
     }
-  }
-
-  /**
-   * 获取当前重试延迟时间
-   * @param serviceName 服务名称
-   * @returns 当前延迟时间
-   */
-  private getRetryDelay(serviceName: string): number {
-    // 这里可以实现更复杂的状态跟踪来计算准确的延迟
-    // 简化实现：返回一个基于服务名称的哈希值的初始延迟
-    const hash = serviceName
-      .split("")
-      .reduce((acc, char) => acc + char.charCodeAt(0), 0);
-    return 30000 + (hash % 60000); // 30-90秒之间的初始延迟
   }
 
   /**
@@ -1579,6 +1642,7 @@ export class MCPServiceManager extends EventEmitter {
       logger.debug(`[MCPManager] 已停止服务 ${serviceName} 的重试`);
     }
     this.failedServices.delete(serviceName);
+    this.retryDelays.delete(serviceName);
   }
 
   /**
@@ -1594,6 +1658,7 @@ export class MCPServiceManager extends EventEmitter {
 
     this.retryTimers.clear();
     this.failedServices.clear();
+    this.retryDelays.clear();
   }
 
   /**
