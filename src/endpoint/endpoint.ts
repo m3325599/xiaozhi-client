@@ -35,6 +35,20 @@ export {
 };
 
 /**
+ * Endpoint 心跳与重连选项
+ */
+export interface EndpointOptions {
+  /** 心跳间隔（毫秒），默认 30000。设为 0 表示禁用心跳保活 */
+  heartbeatInterval?: number;
+  /** 心跳响应（pong）超时时间（毫秒），默认 10000。超时未收到 pong 则判定连接已断开 */
+  heartbeatTimeout?: number;
+  /** 是否启用自动重连，默认 true */
+  autoReconnect?: boolean;
+  /** 最大重连次数，默认 10。设为 0 表示不限制次数 */
+  maxReconnectAttempts?: number;
+}
+
+/**
  * Endpoint.create() 工厂方法配置接口
  */
 export interface EndpointCreateConfig {
@@ -44,6 +58,8 @@ export interface EndpointCreateConfig {
   mcpServers: Record<string, import("./types.js").MCPServerConfig>;
   /** 可选：重连延迟（毫秒），默认 2000 */
   reconnectDelay?: number;
+  /** 可选：心跳与重连选项 */
+  options?: EndpointOptions;
 }
 
 /**
@@ -90,23 +106,47 @@ export class Endpoint {
   private toolCallTimeout = 30000;
   private reconnectDelay: number; // 重连延迟（毫秒）
 
+  // 心跳保活相关
+  private heartbeatTimer: NodeJS.Timeout | null = null;
+  private pongTimeoutTimer: NodeJS.Timeout | null = null;
+  private heartbeatInterval: number; // 心跳间隔（毫秒），0 表示禁用
+  private heartbeatTimeout: number; // pong 超时时间（毫秒）
+
+  // 自动重连相关
+  private autoReconnect: boolean;
+  private maxReconnectAttempts: number; // 0 表示不限制
+  private reconnectAttempts = 0;
+  private reconnectTimer: NodeJS.Timeout | null = null;
+  // 标记是否为主动断开，避免主动断开时触发自动重连
+  private manualDisconnect = false;
+
   /**
    * 构造函数
    *
    * @param endpointUrl - 小智接入点 URL
    * @param mcpManager - MCP 服务管理器（依赖注入）
    * @param reconnectDelay - 可选的重连延迟（毫秒）
+   * @param options - 可选的心跳与重连选项
    */
   constructor(
     endpointUrl: string,
     mcpManager: IMCPServiceManager,
-    reconnectDelay?: number
+    reconnectDelay?: number,
+    options?: EndpointOptions
   ) {
     this.endpointUrl = endpointUrl;
     this.reconnectDelay = reconnectDelay ?? 2000;
 
     // 使用注入的 MCP 管理器
     this.mcpAdapter = mcpManager;
+
+    // 心跳保活配置
+    this.heartbeatInterval = options?.heartbeatInterval ?? 30000;
+    this.heartbeatTimeout = options?.heartbeatTimeout ?? 10000;
+
+    // 自动重连配置
+    this.autoReconnect = options?.autoReconnect ?? true;
+    this.maxReconnectAttempts = options?.maxReconnectAttempts ?? 10;
   }
 
   /**
@@ -160,7 +200,8 @@ export class Endpoint {
     return new Endpoint(
       config.endpointUrl,
       internalMCPManager,
-      config.reconnectDelay
+      config.reconnectDelay,
+      config.options
     );
   }
 
@@ -203,6 +244,12 @@ export class Endpoint {
       throw new Error("连接正在进行中，请等待连接完成");
     }
 
+    // 手动调用 connect 视为主动连接，重置重连计数和主动断开标志
+    this.manualDisconnect = false;
+    this.reconnectAttempts = 0;
+    // 取消可能挂起的自动重连
+    this.cancelReconnect();
+
     // 清理之前的连接
     this.cleanupConnection();
 
@@ -240,6 +287,11 @@ export class Endpoint {
         }
       });
 
+      // 收到服务端的 pong 响应，重置 pong 超时定时器
+      this.ws!.on("pong", () => {
+        this.handlePong();
+      });
+
       this.ws!.on("close", (code, reason) => {
         this.handleConnectionClose(code, reason.toString());
       });
@@ -263,8 +315,13 @@ export class Endpoint {
 
     this.connectionStatus = true;
     this.connectionState = ConnectionState.CONNECTED;
+    // 连接成功后重置重连计数
+    this.reconnectAttempts = 0;
 
     console.debug("MCP WebSocket 连接已建立");
+
+    // 启动心跳保活
+    this.startHeartbeat();
   }
 
   /**
@@ -288,18 +345,33 @@ export class Endpoint {
 
   /**
    * 处理连接关闭
+   *
+   * @param code - 关闭码
+   * @param reason - 关闭原因
    */
   private handleConnectionClose(code: number, reason: string): void {
     this.connectionStatus = false;
     this.serverInitialized = false;
     this.connectionState = ConnectionState.DISCONNECTED;
+
+    // 停止心跳
+    this.stopHeartbeat();
+
     console.info(`小智连接已关闭 (代码: ${code}, 原因: ${reason})`);
+
+    // 非主动断开时尝试自动重连
+    if (!this.manualDisconnect) {
+      this.scheduleReconnect();
+    }
   }
 
   /**
    * 清理连接资源
    */
   private cleanupConnection(): void {
+    // 停止心跳和 pong 超时
+    this.stopHeartbeat();
+
     // 清理 WebSocket
     if (this.ws) {
       this.ws.removeAllListeners();
@@ -449,6 +521,11 @@ export class Endpoint {
   public async disconnect(): Promise<void> {
     console.info("主动断开小智连接");
 
+    // 标记为主动断开，阻止自动重连
+    this.manualDisconnect = true;
+    // 取消可能挂起的自动重连
+    this.cancelReconnect();
+
     // 清理 MCP 适配器
     await this.mcpAdapter.cleanup();
 
@@ -470,6 +547,184 @@ export class Endpoint {
 
     // 重新连接
     await this.connect();
+  }
+
+  // ==================== 心跳保活 ====================
+
+  /**
+   * 启动心跳保活
+   *
+   * 定期发送 WebSocket 协议级 ping 控制帧，防止 NAT/负载均衡器因空闲超时关闭连接。
+   * 同时设置 pong 超时检测，超时未收到响应则判定连接已断开并触发重连。
+   */
+  private startHeartbeat(): void {
+    // 心跳间隔为 0 表示禁用心跳
+    if (this.heartbeatInterval <= 0) {
+      return;
+    }
+
+    // 先清理可能存在的旧定时器
+    this.stopHeartbeat();
+
+    this.heartbeatTimer = setInterval(() => {
+      this.sendHeartbeat();
+    }, this.heartbeatInterval);
+
+    console.debug(`心跳保活已启动，间隔: ${this.heartbeatInterval}ms`);
+  }
+
+  /**
+   * 发送一次心跳 ping
+   */
+  private sendHeartbeat(): void {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
+      return;
+    }
+
+    try {
+      this.ws.ping();
+    } catch (error) {
+      console.error("发送心跳 ping 失败:", error);
+      return;
+    }
+
+    // 设置 pong 超时定时器，超时未收到 pong 则判定连接已断开
+    if (this.pongTimeoutTimer) {
+      clearTimeout(this.pongTimeoutTimer);
+    }
+    this.pongTimeoutTimer = setTimeout(() => {
+      console.warn(
+        `心跳 pong 超时 (${this.heartbeatTimeout}ms)，判定连接已断开，准备重连`
+      );
+      // 强制终止连接，会触发 close 事件，进而触发自动重连
+      try {
+        this.ws?.terminate();
+      } catch (error) {
+        console.debug("terminate 时出现错误（已忽略）:", error);
+      }
+    }, this.heartbeatTimeout);
+  }
+
+  /**
+   * 处理收到的 pong 响应
+   */
+  private handlePong(): void {
+    if (this.pongTimeoutTimer) {
+      clearTimeout(this.pongTimeoutTimer);
+      this.pongTimeoutTimer = null;
+    }
+  }
+
+  /**
+   * 停止心跳保活
+   */
+  private stopHeartbeat(): void {
+    if (this.heartbeatTimer) {
+      clearInterval(this.heartbeatTimer);
+      this.heartbeatTimer = null;
+    }
+    if (this.pongTimeoutTimer) {
+      clearTimeout(this.pongTimeoutTimer);
+      this.pongTimeoutTimer = null;
+    }
+  }
+
+  // ==================== 自动重连 ====================
+
+  /**
+   * 安排一次自动重连
+   *
+   * 遵循以下规则：
+   * - 未启用自动重连时不重连
+   * - 已主动断开时不重连
+   * - 达到最大重连次数限制时停止重连
+   * - 使用 reconnectDelay 作为重连间隔
+   */
+  private scheduleReconnect(): void {
+    // 未启用自动重连
+    if (!this.autoReconnect) {
+      console.debug("自动重连已禁用，不进行重连");
+      return;
+    }
+
+    // 已主动断开
+    if (this.manualDisconnect) {
+      return;
+    }
+
+    // 取消可能已挂起的重连
+    this.cancelReconnect();
+
+    // 检查重连次数限制（0 表示不限制）
+    if (
+      this.maxReconnectAttempts > 0 &&
+      this.reconnectAttempts >= this.maxReconnectAttempts
+    ) {
+      console.error(
+        `已达到最大重连次数 (${this.maxReconnectAttempts})，停止重连`
+      );
+      this.lastError = `已达到最大重连次数 (${this.maxReconnectAttempts})`;
+      return;
+    }
+
+    this.reconnectAttempts += 1;
+    const attempt = this.reconnectAttempts;
+    console.info(
+      `将在 ${this.reconnectDelay}ms 后自动重连 (第 ${attempt} 次重连)`
+    );
+
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
+      this.performReconnect().catch((error) => {
+        console.error("自动重连失败:", error);
+      });
+    }, this.reconnectDelay);
+  }
+
+  /**
+   * 执行自动重连
+   */
+  private async performReconnect(): Promise<void> {
+    // 重连前再次检查是否已主动断开
+    if (this.manualDisconnect) {
+      return;
+    }
+
+    // 如果已经连接成功（例如其他路径已重连），则跳过
+    if (this.connectionStatus) {
+      return;
+    }
+
+    // 清理旧连接可能残留的 WebSocket 监听器，避免内存泄漏
+    if (this.ws) {
+      try {
+        this.ws.removeAllListeners();
+      } catch (error) {
+        console.debug("清理旧 WebSocket 监听器时出错（已忽略）:", error);
+      }
+      this.ws = null;
+    }
+
+    try {
+      this.connectionState = ConnectionState.RECONNECTING;
+      await this.attemptConnection();
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      console.error(`自动重连失败: ${message}`);
+      this.lastError = `自动重连失败: ${message}`;
+      // 重连失败，继续安排下一次重连
+      this.scheduleReconnect();
+    }
+  }
+
+  /**
+   * 取消挂起的自动重连
+   */
+  private cancelReconnect(): void {
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
   }
 
   /**

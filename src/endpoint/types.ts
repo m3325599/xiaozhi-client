@@ -186,6 +186,14 @@ export interface EndpointConfig {
 export interface EndpointManagerConfig {
   /** 可选：默认重连延迟（毫秒） */
   defaultReconnectDelay?: number;
+  /** 心跳间隔（毫秒），默认 30000。设为 0 表示禁用心跳保活 */
+  heartbeatInterval?: number;
+  /** 心跳响应（pong）超时时间（毫秒），默认 10000。超时未收到 pong 则判定连接已断开 */
+  heartbeatTimeout?: number;
+  /** 是否启用自动重连，默认 true */
+  autoReconnect?: boolean;
+  /** 最大重连次数，默认 10。设为 0 表示不限制次数 */
+  maxReconnectAttempts?: number;
 }
 
 // =========================

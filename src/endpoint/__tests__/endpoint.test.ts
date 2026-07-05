@@ -30,6 +30,18 @@ vi.mock("ws", () => {
       }
     }
 
+    ping(): void {
+      if (this.readyState !== MockWebSocket.OPEN) {
+        throw new Error("WebSocket is not open");
+      }
+      // 模拟服务端立即返回 pong（通过 setImmediate 让事件循环下一轮处理）
+      setImmediate(() => this.emit("pong"));
+    }
+
+    pong(): void {
+      // no-op for mock
+    }
+
     close(code?: number, reason?: string): void {
       this.readyState = MockWebSocket.CLOSED;
       this.emit("close", code || 1000, reason || "");
@@ -113,7 +125,18 @@ describe("Endpoint", () => {
     mockMCPManager = createMockMCPManager();
 
     // 使用新的 API 创建 Endpoint
-    endpoint = new Endpoint(testUrl, mockMCPManager, 1000);
+    // 禁用心跳和自动重连，避免定时器泄漏影响其他测试
+    endpoint = new Endpoint(testUrl, mockMCPManager, 1000, {
+      heartbeatInterval: 0,
+      autoReconnect: false,
+    });
+  });
+
+  afterEach(() => {
+    // 确保每个测试结束后清理资源，避免定时器泄漏
+    if (endpoint && typeof endpoint.disconnect === "function") {
+      endpoint.disconnect().catch(() => {});
+    }
   });
 
   describe("构造函数", () => {
@@ -289,7 +312,10 @@ describe("Endpoint", () => {
 
     it("应该记录最后的错误", async () => {
       // 连接失败时会设置 lastError
-      const ep = new Endpoint("ws://invalid-url", mockMCPManager);
+      const ep = new Endpoint("ws://invalid-url", mockMCPManager, undefined, {
+        heartbeatInterval: 0,
+        autoReconnect: false,
+      });
 
       try {
         await ep.connect();
@@ -363,7 +389,12 @@ describe("Endpoint", () => {
     });
 
     it("应该记录最后错误信息", async () => {
-      const invalidEndpoint = new Endpoint("ws://invalid-host", mockMCPManager);
+      const invalidEndpoint = new Endpoint(
+        "ws://invalid-host",
+        mockMCPManager,
+        undefined,
+        { heartbeatInterval: 0, autoReconnect: false }
+      );
 
       try {
         await invalidEndpoint.connect();
@@ -425,14 +456,20 @@ describe("Endpoint", () => {
     });
 
     it("应该处理空的 mcpServers 配置", async () => {
-      const ep = new Endpoint(testUrl, mockMCPManager);
+      const ep = new Endpoint(testUrl, mockMCPManager, undefined, {
+        heartbeatInterval: 0,
+        autoReconnect: false,
+      });
 
       await ep.connect();
       expect(ep.isConnected()).toBe(true);
     });
 
     it("应该处理自定义重连延迟", async () => {
-      const ep = new Endpoint(testUrl, mockMCPManager, 500);
+      const ep = new Endpoint(testUrl, mockMCPManager, 500, {
+        heartbeatInterval: 0,
+        autoReconnect: false,
+      });
 
       await ep.connect();
       await ep.reconnect();
@@ -453,7 +490,10 @@ describe("Endpoint", () => {
         });
       });
 
-      const errorEndpoint = new Endpoint(testUrl, errorMCPManager, 1000);
+      const errorEndpoint = new Endpoint(testUrl, errorMCPManager, 1000, {
+        heartbeatInterval: 0,
+        autoReconnect: false,
+      });
       await errorEndpoint.connect();
 
       // 模拟接收到工具调用请求
@@ -491,7 +531,10 @@ describe("Endpoint", () => {
         throw new ToolCallErrorClass(-32603, "工具执行失败");
       });
 
-      const errorEndpoint = new Endpoint(testUrl, errorMCPManager, 1000);
+      const errorEndpoint = new Endpoint(testUrl, errorMCPManager, 1000, {
+        heartbeatInterval: 0,
+        autoReconnect: false,
+      });
       await errorEndpoint.connect();
 
       // 获取内部的 WebSocket 实例
@@ -546,7 +589,10 @@ describe("Endpoint", () => {
         throw new ToolCallErrorClass(-32601, "工具不存在");
       });
 
-      const errorEndpoint = new Endpoint(testUrl, errorMCPManager, 1000);
+      const errorEndpoint = new Endpoint(testUrl, errorMCPManager, 1000, {
+        heartbeatInterval: 0,
+        autoReconnect: false,
+      });
       // 不连接，直接触发错误
 
       // 触发工具调用错误
@@ -586,7 +632,10 @@ describe("Endpoint", () => {
         throw new ToolCallErrorClass(-32601, "工具不存在");
       });
 
-      const errorEndpoint = new Endpoint(testUrl, errorMCPManager, 1000);
+      const errorEndpoint = new Endpoint(testUrl, errorMCPManager, 1000, {
+        heartbeatInterval: 0,
+        autoReconnect: false,
+      });
       await errorEndpoint.connect();
 
       // 获取内部的 WebSocket 实例并设置为非 OPEN 状态
@@ -715,6 +764,193 @@ describe("Endpoint", () => {
 
       // 清理
       await endpoint.disconnect();
+    });
+  });
+
+  describe("心跳保活", () => {
+    it("连接成功后应定期发送 ping", async () => {
+      const ep = new Endpoint(testUrl, mockMCPManager, 1000, {
+        heartbeatInterval: 50,
+        heartbeatTimeout: 10000,
+        autoReconnect: false,
+      });
+
+      await ep.connect();
+
+      const ws = (ep as any).ws;
+      const pingSpy = vi.spyOn(ws, "ping");
+
+      // 等待超过两次心跳间隔
+      await new Promise((resolve) => setTimeout(resolve, 120));
+
+      // 应至少发送两次 ping
+      expect(pingSpy.mock.calls.length).toBeGreaterThanOrEqual(2);
+
+      await ep.disconnect();
+    });
+
+    it("heartbeatInterval 为 0 时禁用心跳", async () => {
+      const ep = new Endpoint(testUrl, mockMCPManager, 1000, {
+        heartbeatInterval: 0,
+        autoReconnect: false,
+      });
+
+      await ep.connect();
+
+      const ws = (ep as any).ws;
+      const pingSpy = vi.spyOn(ws, "ping");
+
+      await new Promise((resolve) => setTimeout(resolve, 80));
+
+      expect(pingSpy).not.toHaveBeenCalled();
+      expect((ep as any).heartbeatTimer).toBeNull();
+
+      await ep.disconnect();
+    });
+
+    it("收到 pong 后应清除 pong 超时定时器", async () => {
+      const ep = new Endpoint(testUrl, mockMCPManager, 1000, {
+        heartbeatInterval: 50,
+        heartbeatTimeout: 5000,
+        autoReconnect: false,
+      });
+
+      await ep.connect();
+
+      // 等待一次心跳触发（mock 的 ping 会异步 emit pong）
+      await new Promise((resolve) => setTimeout(resolve, 60));
+
+      // pong 超时定时器应已被清除（因为收到了 mock 的 pong）
+      expect((ep as any).pongTimeoutTimer).toBeNull();
+
+      await ep.disconnect();
+    });
+
+    it("pong 超时应终止连接", async () => {
+      const ep = new Endpoint(testUrl, mockMCPManager, 1000, {
+        heartbeatInterval: 50,
+        heartbeatTimeout: 50,
+        autoReconnect: false, // 禁用自动重连以便观察终止行为
+      });
+
+      await ep.connect();
+
+      const ws = (ep as any).ws;
+      // 覆盖 ping 方法，使其不 emit pong（模拟服务端无响应）
+      ws.ping = vi.fn(() => {
+        // 不做任何事，不 emit pong
+      });
+
+      // 等待心跳触发 + pong 超时
+      await new Promise((resolve) => setTimeout(resolve, 150));
+
+      // 连接应已断开
+      expect(ep.isConnected()).toBe(false);
+
+      await ep.disconnect();
+    });
+  });
+
+  describe("自动重连", () => {
+    it("连接异常关闭后应自动重连", async () => {
+      const ep = new Endpoint(testUrl, mockMCPManager, 50, {
+        heartbeatInterval: 0,
+        autoReconnect: true,
+        maxReconnectAttempts: 3,
+      });
+
+      await ep.connect();
+      expect(ep.isConnected()).toBe(true);
+
+      // 模拟服务端异常关闭连接（非主动 disconnect）
+      const ws = (ep as any).ws;
+      ws.readyState = 1; // OPEN
+      ws.emit("close", 1006, "abnormal closure");
+
+      expect(ep.isConnected()).toBe(false);
+
+      // 等待重连延迟 + 连接建立
+      await new Promise((resolve) => setTimeout(resolve, 150));
+
+      // 重连后应重新连接成功
+      expect(ep.isConnected()).toBe(true);
+
+      await ep.disconnect();
+    });
+
+    it("主动 disconnect 不应触发自动重连", async () => {
+      const ep = new Endpoint(testUrl, mockMCPManager, 50, {
+        heartbeatInterval: 0,
+        autoReconnect: true,
+      });
+
+      await ep.connect();
+      await ep.disconnect();
+      expect(ep.isConnected()).toBe(false);
+
+      // 等待足够长时间，不应自动重连
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      expect(ep.isConnected()).toBe(false);
+    });
+
+    it("禁用自动重连时连接关闭后不重连", async () => {
+      const ep = new Endpoint(testUrl, mockMCPManager, 50, {
+        heartbeatInterval: 0,
+        autoReconnect: false,
+      });
+
+      await ep.connect();
+
+      const ws = (ep as any).ws;
+      ws.readyState = 1;
+      ws.emit("close", 1006, "abnormal closure");
+
+      expect(ep.isConnected()).toBe(false);
+
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      expect(ep.isConnected()).toBe(false);
+    });
+
+    it("达到最大重连次数后停止重连", async () => {
+      const ep = new Endpoint(testUrl, mockMCPManager, 30, {
+        heartbeatInterval: 0,
+        autoReconnect: true,
+        maxReconnectAttempts: 2,
+      });
+
+      await ep.connect();
+
+      // 手动将重连计数设为达到上限
+      (ep as any).reconnectAttempts = 2;
+
+      const ws = (ep as any).ws;
+      ws.readyState = 1;
+      ws.emit("close", 1006, "");
+
+      // 等待超过重连延迟
+      await new Promise((resolve) => setTimeout(resolve, 100));
+
+      expect(ep.isConnected()).toBe(false);
+      // lastError 应记录达到最大重连次数
+      const status = ep.getStatus();
+      expect(status.lastError).toContain("最大重连次数");
+
+      await ep.disconnect();
+    });
+
+    it("连接成功后应重置重连计数", async () => {
+      const ep = new Endpoint(testUrl, mockMCPManager, 100, {
+        heartbeatInterval: 0,
+        autoReconnect: true,
+        maxReconnectAttempts: 3,
+      });
+
+      await ep.connect();
+
+      // 连接成功后重连计数应已重置为 0
+      expect((ep as any).reconnectAttempts).toBe(0);
+
+      await ep.disconnect();
     });
   });
 });
